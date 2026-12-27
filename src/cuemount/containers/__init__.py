@@ -5,12 +5,13 @@ import os
 
 from .ccd import CloneCdFormat
 from .cue import CueSheetFormat
+from .mds import MdsFormat
 from .raw import RawImageFormat
 
 RAW = RawImageFormat()
 
 # Asked in this order; the first to claim a file gets it.
-FORMATS = (CueSheetFormat(), CloneCdFormat(), RAW)
+FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), RAW)
 
 
 def identify(path):

@@ -60,14 +60,16 @@ def genisoimage(name, tree, *options):
         ISO[name] = f.read()
 
 
-def raw_sectors(iso, mode=1):
-    """Wrap 2048-byte blocks in raw 2352-byte sectors (mode 1, or mode 2 XA form 1)."""
+def raw_sectors(iso, mode=1, subchannel=0):
+    """Wrap 2048-byte blocks in raw 2352-byte sectors (mode 1, or mode 2 XA form 1),
+    each followed by `subchannel` bytes."""
     out = []
     for i in range(0, len(iso), BLOCK):
         block = iso[i:i + BLOCK].ljust(BLOCK, b'\0')
         head = SYNC + bytes([0, 0, 0, mode])
-        out.append(head + block + bytes(288) if mode == 1
-                   else head + bytes([0, 0, 8, 0]) * 2 + block + bytes(280))
+        out.append((head + block + bytes(288) if mode == 1
+                    else head + bytes([0, 0, 8, 0]) * 2 + block + bytes(280))
+                   + b'\x55' * subchannel)
     return b''.join(out)
 
 
@@ -442,6 +444,93 @@ class CloneCD(ContainerCase):
         self.assertIsNone(containers.image_of(image('notclone.ccd')))
         with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
             open_image(image('notclone.ccd'))
+
+
+# --------------------------------------------------------------------------
+# Alcohol 120%
+# --------------------------------------------------------------------------
+
+def mds_bytes(tracks, name='*.mdf', wide=False):
+    """An .mds index for one session.  A track is a dict with point, mode,
+    subchannel, sector_size, start_sector, start_offset and length (None: no
+    extra block, as on DVDs)."""
+    blocks = [dict(point=p, mode=0, subchannel=0, sector_size=0, start_sector=0,
+                   start_offset=0, length=None) for p in (0xa0, 0xa1, 0xa2)] + tracks
+    extra_at = 88 + 24 + 80 * len(blocks)
+    footer_at = extra_at + 8 * len(blocks)
+    name_at = footer_at + 16
+    out = bytearray(struct.pack('<16s2BHH58xII', b'MEDIA DESCRIPTOR', 1, 5, 0, 1, 88, 0))
+    assert len(out) == 88
+    out += struct.pack('<iiHBBHHII', -150, 0, 1, len(blocks), 3, 1, len(tracks), 0, 112)
+    for i, t in enumerate(blocks):
+        is_track = t['point'] < 99
+        extra = extra_at + 8 * i if t['length'] is not None else 0
+        out += struct.pack('<5B7xIH18xIQII24x', t['mode'], t['subchannel'], 0x14, 0, t['point'],
+                           extra, t['sector_size'], t['start_sector'], t['start_offset'],
+                           1 if is_track else 0, footer_at if is_track else 0)
+    for t in blocks:
+        out += struct.pack('<II', 0, t['length'] or 0)
+    out += struct.pack('<IIII', name_at, 1 if wide else 0, 0, 0)
+    out += name.encode('utf-16-le') + b'\0\0' if wide else name.encode() + b'\0'
+    return bytes(out)
+
+
+@fixtures
+def build_alcohol():
+    rr, n = ISO['rr'], len(ISO['rr']) // BLOCK
+    write(image('alcohol.mdf'), raw_sectors(rr, 1))
+    write(image('alcohol.mds'), mds_bytes([dict(
+        point=1, mode=0xaa, subchannel=0, sector_size=2352, start_sector=0, start_offset=0,
+        length=n)]))
+    # mode 2 with subchannel data after every sector, then an audio track
+    write(image('alcoholsub.mdf'), raw_sectors(rr, 2, 96) + os.urandom(2448 * 20))
+    write(image('alcoholsub.mds'), mds_bytes([
+        dict(point=1, mode=0xab, subchannel=8, sector_size=2448, start_sector=0,
+             start_offset=0, length=n),
+        dict(point=2, mode=0xa9, subchannel=8, sector_size=2448, start_sector=n + 150,
+             start_offset=n * 2448, length=20)]))
+    # the DVD flavour: 2048-byte sectors, no extra block, the file named in UTF-16
+    write(image('Alcohol DVD.MDF'), ISO['plain'])
+    write(image('alcoholdvd.mds'), mds_bytes([dict(
+        point=1, mode=0x02, subchannel=0, sector_size=2048, start_sector=0, start_offset=0,
+        length=None)], name='alcohol dvd.mdf', wide=True))
+    write(image('truncated.mds'), mds_bytes([dict(
+        point=1, mode=0xaa, subchannel=0, sector_size=2352, start_sector=0, start_offset=0,
+        length=n)])[:150])
+    LAYOUTS.extend([('alcohol.mds', 'rich'), ('alcoholsub.mdf', 'rich'),
+                    ('alcoholdvd.mds', 'simple')])
+
+
+class Alcohol(ContainerCase):
+
+    def test_single_data_track(self):
+        _, chosen, source = self.open('alcohol.mds')
+        self.assertEqual((chosen.number, chosen.kind, chosen.file),
+                         (1, 'MODE1/2352', image('alcohol.mdf')))
+        self.check_source(source, ISO['rr'])
+
+    def test_subchannel_data_is_skipped(self):
+        container, chosen, source = self.open('alcoholsub.mds')
+        self.assertEqual([(t.number, t.is_data, t.kind) for t in container.tracks],
+                         [(1, True, 'MODE2/2448'), (2, False, 'AUDIO/2448')])
+        self.assertEqual(source.layout, '2448 bytes/sector, user data at +24')
+        self.check_source(source, ISO['rr'])
+
+    def test_dvd_with_named_data_file(self):
+        _, chosen, source = self.open('alcoholdvd.mds')
+        self.assertEqual((chosen.kind, chosen.file), ('MODE1/2048', image('Alcohol DVD.MDF')))
+        self.check_source(source, ISO['plain'])
+
+    def test_claims(self):
+        self.assertEqual(image_key(image('alcohol.mdf')), image('alcohol.mds'))
+        self.assertEqual(containers.image_of(image('alcoholsub.mdf')), image('alcoholsub.mds'))
+        self.assertEqual(containers.image_of(image('alcohol.mds')), image('alcohol.mds'))
+        write(image('other.mds'), b'not an index at all')
+        self.assertIsNone(containers.image_of(image('other.mds')))
+
+    def test_damaged_index(self):
+        with self.assertRaisesRegex(ImageError, 'damaged'):
+            open_image(image('truncated.mds'))
 
 
 # --------------------------------------------------------------------------
