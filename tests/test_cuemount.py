@@ -1,0 +1,544 @@
+"""Tests for cuemount.
+
+    python3 -m unittest discover -s tests -v
+
+Test images are built on the fly with genisoimage.  The tests are grouped by
+layer: container formats are checked against the BlockSource contract,
+filesystems against the Volume contract (both without mounting anything), and
+the last group mounts for real through the command line (needs fusermount3).
+"""
+
+import hashlib
+import os
+import shutil
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'src'))
+
+from cuemount import containers, filesystems                      # noqa: E402
+from cuemount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
+                          FilesystemFormat, ImageError, Track, Volume)
+from cuemount.filesystems.iso9660 import Iso9660                  # noqa: E402
+from cuemount.images import image_key, open_image                 # noqa: E402
+
+CUEMOUNT = os.environ.get('CUEMOUNT_BIN') or os.path.join(ROOT, 'cuemount')   # command under test
+SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
+T = None                # temporary directory holding the fixtures
+ISO = {}                # name -> bytes of a plain .iso built by genisoimage
+
+
+# --------------------------------------------------------------------------
+# Fixtures
+# --------------------------------------------------------------------------
+
+def write(path, data=b''):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+
+
+def genisoimage(name, tree, *options):
+    out = os.path.join(T, name + '.iso')
+    subprocess.run(['genisoimage', '-quiet', *options, '-o', out, os.path.join(T, tree)],
+                   check=True, stderr=subprocess.DEVNULL)
+    with open(out, 'rb') as f:
+        ISO[name] = f.read()
+
+
+def raw_sectors(iso, mode=1):
+    """Wrap 2048-byte blocks in raw 2352-byte sectors (mode 1, or mode 2 XA form 1)."""
+    out = []
+    for i in range(0, len(iso), BLOCK):
+        block = iso[i:i + BLOCK].ljust(BLOCK, b'\0')
+        head = SYNC + bytes([0, 0, 0, mode])
+        out.append(head + block + bytes(288) if mode == 1
+                   else head + bytes([0, 0, 8, 0]) * 2 + block + bytes(280))
+    return b''.join(out)
+
+
+def msf(frames):
+    return '%02d:%02d:%02d' % (frames // 4500, frames // 75 % 60, frames % 75)
+
+
+def setUpModule():
+    global T
+    if not shutil.which('genisoimage'):
+        raise unittest.SkipTest('genisoimage is needed to build the test images')
+    T = tempfile.mkdtemp(prefix='cuemount-test-')
+
+    # rich: everything Rock Ridge can express
+    rich = os.path.join(T, 'rich')
+    write(os.path.join(rich, 'a/b/c/d/e/f/g/h/i/j/k/deep.txt'), 'deep\n')
+    write(os.path.join(rich, 'Dir With Spaces/A Long File Name With Mixed Case.Text'), 'hi\n')
+    write(os.path.join(rich, 'ünïcödé/файл.txt'), 'x\n')
+    write(os.path.join(rich, 'empty'))
+    write(os.path.join(rich, 'run.sh'), '#!/bin/sh\necho ok\n')
+    os.chmod(os.path.join(rich, 'run.sh'), 0o755)
+    write(os.path.join(rich, 'L' * 200 + '.txt'), 'long\n')
+    write(os.path.join(rich, 'big/random.bin'), os.urandom(300000))
+    write(os.path.join(rich, 'big/exact-block'), os.urandom(BLOCK))
+    write(os.path.join(rich, 'big/block-plus-1'), os.urandom(BLOCK + 1))
+    for i in range(40):
+        write(os.path.join(rich, 'big/f%d.txt' % i), 'file %d\n' % i)
+    os.symlink('run.sh', os.path.join(rich, 'link-rel'))
+    os.symlink('/etc/hostname', os.path.join(rich, 'link-abs'))
+    os.symlink('Dir With Spaces/A Long File Name With Mixed Case.Text',
+               os.path.join(rich, 'link-long'))
+
+    # names: what Joliet can express;  simple: what plain ISO 9660 can
+    write(os.path.join(T, 'names/Mixed Case Name.Text'), 'mixed\n')
+    write(os.path.join(T, 'names/ünï/файл.txt'), 'x\n')
+    write(os.path.join(T, 'simple/readme.txt'), 'read me\n')
+    write(os.path.join(T, 'simple/data.bin'), os.urandom(10000))
+    write(os.path.join(T, 'simple/sub/file1.txt'), 'one\n')
+
+    genisoimage('rr', 'rich', '-R', '-J', '-V', 'RRTEST')
+    genisoimage('joliet', 'names', '-J', '-joliet-long', '-V', 'JOLIET')
+    genisoimage('plain', 'simple', '-V', 'PLAIN')
+    genisoimage('session2', 'rich', '-R', '-C', '0,12000')   # blocks numbered from 12000
+
+    # the same data in every container layout
+    img = os.path.join(T, 'img')
+    rr, plain = ISO['rr'], ISO['plain']
+    write(os.path.join(img, 'mode1.bin'), raw_sectors(rr, 1))
+    write(os.path.join(img, 'mode1.cue'),
+          'FILE "mode1.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n')
+    write(os.path.join(img, 'mode1.scram'), b'not an image')      # shares the cue's name
+    write(os.path.join(img, 'mode2.bin'), raw_sectors(rr, 2))
+    write(os.path.join(img, 'mode2.cue'),                         # wrong case, CRLF
+          'FILE "MODE2.BIN" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n')
+    write(os.path.join(img, 'cooked.iso'), plain)
+    write(os.path.join(img, 'cooked.cue'),
+          'FILE "cooked.iso" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n')
+    write(os.path.join(img, 'bare.img'), raw_sectors(rr, 2))
+    write(os.path.join(img, 'bare.iso'), plain)
+    write(os.path.join(img, 'mixed, v1.bin'), raw_sectors(rr, 1) + os.urandom(2352 * 30))
+    n = len(rr) // BLOCK
+    write(os.path.join(img, 'mixed, v1.cue'),
+          'FILE "mixed, v1.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+          '  TRACK 02 AUDIO\n    INDEX 00 %s\n    INDEX 01 %s\n' % (msf(n), msf(n + 10)))
+    write(os.path.join(img, 'audio.bin'), os.urandom(2352 * 20))
+    write(os.path.join(img, 'audiofirst.cue'),
+          'FILE "audio.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n'
+          'FILE "mode1.bin" BINARY\n  TRACK 02 MODE1/2352\n    INDEX 01 00:00:00\n')
+    write(os.path.join(img, 'offset.bin'), os.urandom(2352 * 20) + raw_sectors(plain, 1))
+    write(os.path.join(img, 'offset.cue'),
+          'FILE "offset.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n'
+          '  TRACK 02 MODE1/2352\n    INDEX 01 %s\n' % msf(20))
+    write(os.path.join(img, 'audioonly.cue'),
+          'FILE "audio.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n')
+    write(os.path.join(img, 'session2.bin'),
+          os.urandom(2352 * 50) + raw_sectors(ISO['session2'], 1))
+    write(os.path.join(img, 'session2.cue'),                      # data track at 02:40:00
+          'FILE "session2.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n'
+          '  TRACK 02 MODE1/2352\n    PREGAP %s\n    INDEX 01 %s\n' % (msf(11950), msf(50)))
+
+
+def tearDownModule():
+    if T:
+        shutil.rmtree(T, ignore_errors=True)
+
+
+def image(name):
+    return os.path.join(T, 'img', name)
+
+
+# --------------------------------------------------------------------------
+# Comparing trees
+# --------------------------------------------------------------------------
+
+def describe_dir(top):
+    """{relative path: (type, permissions without write bits, link target, sha1)}"""
+    found = {}
+    for folder, dirs, files in os.walk(top):
+        for name in dirs + files:
+            path = os.path.join(folder, name)
+            st = os.lstat(path)
+            rel = os.path.relpath(path, top)
+            if stat.S_ISLNK(st.st_mode):
+                found[rel] = ('link', None, os.readlink(path), None)
+            elif stat.S_ISDIR(st.st_mode):
+                found[rel] = ('dir', None, None, None)
+            else:
+                with open(path, 'rb') as f:
+                    digest = hashlib.sha1(f.read()).hexdigest()
+                found[rel] = ('file', st.st_mode & 0o111, None, digest)
+    return found
+
+
+def describe_volume(volume):
+    """The same description, obtained only through the Volume contract."""
+    found = {}
+
+    def walk(directory, prefix):
+        for node in volume.children(directory):
+            rel = os.path.join(prefix, os.fsdecode(node.name))
+            if stat.S_ISLNK(node.mode):
+                found[rel] = ('link', None, os.fsdecode(node.target), None)
+            elif node.is_dir:
+                found[rel] = ('dir', None, None, None)
+                walk(node, rel)
+            else:
+                data = volume.read(node, 0, node.size)
+                found[rel] = ('file', node.mode & 0o111, None, hashlib.sha1(data).hexdigest())
+
+    walk(volume.node(ROOT_INO), '')
+    return found
+
+
+class MemorySource(BlockSource):
+    """A BlockSource over bytes: lets filesystems be tested without any container."""
+
+    def __init__(self, data):
+        self.data = data
+
+    layout = 'in memory'
+
+    def read(self, pos, size):
+        if pos < 0:
+            raise OSError('negative position')
+        return self.data[pos:pos + size]
+
+
+def track(address=0):
+    return Track(number=1, kind='test', is_data=True, file='', address=address)
+
+
+# --------------------------------------------------------------------------
+# Contracts
+# --------------------------------------------------------------------------
+
+class Contracts(unittest.TestCase):
+
+    def test_registered_formats_implement_the_contracts(self):
+        for fmt in containers.FORMATS:
+            self.assertIsInstance(fmt, ContainerFormat)
+            self.assertTrue(fmt.name)
+        for fmt in filesystems.FORMATS:
+            self.assertIsInstance(fmt, FilesystemFormat)
+            self.assertTrue(fmt.name)
+
+    def test_incomplete_implementations_cannot_be_created(self):
+        class Half(BlockSource):
+            layout = 'x'
+        for incomplete in (Half, BlockSource, Container, ContainerFormat, Volume,
+                           FilesystemFormat):
+            with self.assertRaises(TypeError):
+                incomplete()
+
+    def test_api_module_stands_alone(self):
+        code = ('import sys; sys.path.insert(0, %r); import cuemount.api; '
+                'extra = [m for m in sys.modules if m.startswith("cuemount.")'
+                ' and m != "cuemount.api"]; sys.exit(1 if extra else 0)'
+                % os.path.join(ROOT, 'src'))
+        self.assertEqual(subprocess.run([sys.executable, '-c', code]).returncode, 0)
+
+
+# --------------------------------------------------------------------------
+# Containers, against the BlockSource contract
+# --------------------------------------------------------------------------
+
+class Containers(unittest.TestCase):
+
+    def check_source(self, source, expected):
+        """What every BlockSource must do, whatever the format behind it."""
+        end = len(expected)
+        for pos, size in ((0, BLOCK), (0, 1), (BLOCK - 1, 2), (BLOCK, BLOCK), (5, 3 * BLOCK),
+                          (16 * BLOCK + 1, 5), (7 * BLOCK + 100, 70000), (end - 10, 10),
+                          (0, end)):
+            self.assertEqual(source.read(pos, size), expected[pos:pos + size], (pos, size))
+        self.assertEqual(source.read(0, 0), b'')
+        self.assertEqual(source.read(end - 10, 100)[:10], expected[-10:])   # short at the end
+        self.assertEqual(source.read(end + 10 * BLOCK, 10), b'')
+        self.assertIsInstance(source.layout, str)
+        source.close()
+
+    def open(self, name, number=None):
+        fmt, key = containers.identify(image(name))
+        container = fmt.open(key)
+        from cuemount.images import select_track
+        chosen = select_track(container, number)
+        return container, chosen, container.open_track(chosen)
+
+    def test_cue_mode1(self):
+        container, chosen, source = self.open('mode1.cue')
+        self.assertEqual((chosen.number, chosen.kind, chosen.is_data), (1, 'MODE1/2352', True))
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +16')
+        self.check_source(source, ISO['rr'])
+
+    def test_cue_mode2_with_crlf_and_wrong_case_file_name(self):
+        _, chosen, source = self.open('mode2.cue')
+        self.assertEqual(chosen.file, image('mode2.bin'))
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
+        self.check_source(source, ISO['rr'])
+
+    def test_cue_cooked(self):
+        _, _, source = self.open('cooked.cue')
+        self.assertEqual(source.layout, '2048 bytes/sector, user data at +0')
+        self.check_source(source, ISO['plain'])
+
+    def test_cue_data_then_audio_in_one_file(self):
+        container, chosen, source = self.open('mixed, v1.cue')
+        self.assertEqual([t.is_data for t in container.tracks], [True, False])
+        self.check_source(source, ISO['rr'])          # must stop where the audio starts
+
+    def test_cue_audio_then_data_in_one_file(self):
+        _, chosen, source = self.open('offset.cue')
+        self.assertEqual((chosen.number, chosen.address), (2, 20))
+        self.assertEqual(source.read(0, len(ISO['plain'])), ISO['plain'])
+        source.close()
+
+    def test_cue_audio_then_data_in_separate_files(self):
+        _, chosen, source = self.open('audiofirst.cue')
+        self.assertEqual((chosen.number, chosen.file), (2, image('mode1.bin')))
+        self.check_source(source, ISO['rr'])
+
+    def test_cue_pregap_counts_towards_the_disc_address(self):
+        _, chosen, source = self.open('session2.cue')
+        self.assertEqual(chosen.address, 12000)
+        self.check_source(source, ISO['session2'])
+
+    def test_bare_raw_image(self):
+        container, chosen, source = self.open('bare.img')
+        self.assertEqual((len(container.tracks), chosen.kind), (1, 'raw image'))
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
+        self.check_source(source, ISO['rr'])
+
+    def test_bare_cooked_image(self):
+        _, _, source = self.open('bare.iso')
+        self.check_source(source, ISO['plain'])
+
+    def test_data_file_belongs_to_the_cue_sheet_that_names_it(self):
+        self.assertEqual(image_key(image('mode1.bin')), image('mode1.cue'))
+        self.assertEqual(image_key(image('mode2.bin')), image('mode2.cue'))
+        self.assertEqual(image_key(image('mode1.cue')), image('mode1.cue'))
+
+    def test_unrelated_file_with_the_cue_sheets_name_is_not_claimed(self):
+        self.assertEqual(image_key(image('mode1.scram')), image('mode1.scram'))
+        with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
+            open_image(image('mode1.scram'))
+
+    def test_errors(self):
+        with self.assertRaisesRegex(ImageError, 'no data track'):
+            open_image(image('audioonly.cue'))
+        with self.assertRaisesRegex(ImageError, 'no track 7'):
+            open_image(image('mode1.cue'), 7)
+        with self.assertRaisesRegex(ImageError, 'not a data track'):
+            open_image(image('mixed, v1.cue'), 2)
+        with self.assertRaisesRegex(ImageError, 'no such file'):
+            open_image(image('missing.cue'))
+        with self.assertRaisesRegex(ImageError, 'no filesystem found'):
+            write(image('junk.bin'), SYNC + bytes([0, 0, 0, 1]) + os.urandom(2352 * 40))
+            open_image(image('junk.bin'))
+
+
+# --------------------------------------------------------------------------
+# Filesystems, against the Volume contract
+# --------------------------------------------------------------------------
+
+class Iso9660Volumes(unittest.TestCase):
+
+    def volume(self, name, address=0):
+        volume = Iso9660().open(MemorySource(ISO[name]), track(address))
+        self.assertIsInstance(volume, Volume)
+        return volume
+
+    def test_rock_ridge(self):
+        volume = self.volume('rr')
+        self.assertEqual((volume.naming, volume.label), ('Rock Ridge', 'RRTEST'))
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'rich')))
+        self.assertEqual(volume.block_count * BLOCK, len(ISO['rr']))
+
+    def test_rock_ridge_timestamps_and_modes(self):
+        volume = self.volume('rr')
+        root = volume.node(ROOT_INO)
+        script = volume.lookup(root, b'run.sh')
+        self.assertEqual(stat.S_IMODE(script.mode), 0o555)
+        self.assertEqual(stat.S_IMODE(volume.lookup(root, b'empty').mode), 0o444)
+        self.assertEqual(script.mtime, int(os.stat(os.path.join(T, 'rich/run.sh')).st_mtime))
+        self.assertEqual(volume.lookup(root, b'link-abs').target, b'/etc/hostname')
+
+    def test_joliet(self):
+        volume = self.volume('joliet')
+        self.assertEqual((volume.naming, volume.label), ('Joliet', 'JOLIET'))
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'names')))
+
+    def test_plain_names_are_lower_case_without_version(self):
+        volume = self.volume('plain')
+        self.assertEqual(volume.naming, 'plain')
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'simple')))
+
+    def test_block_numbers_counted_from_the_start_of_the_disc(self):
+        volume = self.volume('session2', address=12000)
+        self.assertEqual(volume.base, 12000)
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'rich')))
+        self.assertIsNone(Iso9660().open(MemorySource(ISO['session2']), track(0)))
+
+    def test_file_in_several_extents(self):
+        iso = bytearray(ISO['plain'])
+        root = struct.unpack_from('<I', iso, 16 * BLOCK + 158)[0] * BLOCK
+        records, p = [], root
+        while iso[p]:
+            records.append(bytes(iso[p:p + iso[p]]))
+            p += iso[p]
+        out = []
+        for rec in records:
+            if rec[33:33 + rec[32]].startswith(b'DATA.BIN'):
+                lba, size = struct.unpack_from('<I', rec, 2)[0], struct.unpack_from('<I', rec, 10)[0]
+                first, second = bytearray(rec), bytearray(rec)
+                struct.pack_into('<I', first, 10, 2 * BLOCK)
+                first[25] |= 0x80                                   # "more extents follow"
+                struct.pack_into('<I', second, 2, lba + 2)
+                struct.pack_into('<I', second, 10, size - 2 * BLOCK)
+                out += [bytes(first), bytes(second)]
+            else:
+                out.append(rec)
+        iso[root:root + BLOCK] = b''.join(out).ljust(BLOCK, b'\0')
+
+        volume = Iso9660().open(MemorySource(bytes(iso)), track())
+        node = volume.lookup(volume.node(ROOT_INO), b'data.bin')
+        with open(os.path.join(T, 'simple/data.bin'), 'rb') as f:
+            expected = f.read()
+        self.assertEqual(node.size, len(expected))
+        self.assertEqual(volume.read(node, 0, node.size), expected)
+        for offset, size in ((4090, 12), (4095, 2), (4096, 100), (9990, 50), (2047, 2050)):
+            self.assertEqual(volume.read(node, offset, size), expected[offset:offset + size])
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'simple')))
+
+    def test_volume_contract(self):
+        volume = self.volume('rr')
+        root = volume.node(ROOT_INO)
+        self.assertTrue(root.is_dir)
+        self.assertEqual((root.ino, root.parent), (ROOT_INO, ROOT_INO))
+        listing = volume.children(root)
+        self.assertEqual([n.ino for n in listing], [n.ino for n in volume.children(root)])
+        self.assertEqual(len({n.ino for n in listing}), len(listing))
+        for node in listing:
+            self.assertIs(volume.node(node.ino), node)
+            self.assertIs(volume.lookup(root, node.name), node)
+            self.assertEqual(node.parent, ROOT_INO)
+            self.assertNotIn(b'/', node.name)
+        self.assertIsNone(volume.lookup(root, b'no such name'))
+        self.assertIsNone(volume.node(10 ** 9))
+        self.assertGreaterEqual(volume.node_count(), len(listing) + 1)
+        script = volume.lookup(root, b'run.sh')
+        self.assertEqual(volume.read(script, script.size, 10), b'')
+        self.assertEqual(volume.read(script, 2, 10 ** 6), b'/bin/sh\necho ok\n')
+
+    def test_not_a_filesystem(self):
+        self.assertIsNone(Iso9660().open(MemorySource(os.urandom(40 * BLOCK)), track()))
+        self.assertIsNone(Iso9660().open(MemorySource(b''), track()))
+        self.assertIsNone(filesystems.open_volume(MemorySource(bytes(40 * BLOCK)), track()))
+
+
+# --------------------------------------------------------------------------
+# Mounting for real
+# --------------------------------------------------------------------------
+
+def run(*args, **kw):
+    return subprocess.run([CUEMOUNT, *args], capture_output=True, text=True,
+                          env=dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs')), **kw)
+
+
+def mounted(path):
+    with open('/proc/self/mountinfo') as f:
+        return any(line.split(' ')[4] == path for line in f)
+
+
+def wait_until(condition, seconds=5):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return condition()
+
+
+@unittest.skipUnless(shutil.which('fusermount3') and os.path.exists('/dev/fuse'),
+                     'mounting needs fusermount3 and /dev/fuse')
+class Mounting(unittest.TestCase):
+
+    def tearDown(self):
+        for line in run('list').stdout.splitlines():
+            subprocess.run(['fusermount3', '-u', '-z', line.split('\t')[1]])
+
+    def mount(self, *args):
+        result = run('mount', *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_mount_browse_unmount(self):
+        mountpoint = self.mount(image('mode1.cue'))
+        self.assertEqual(mountpoint, os.path.join(T, 'discs', 'mode1'))
+        self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, 'rich')))
+        self.assertEqual(run('list').stdout, '%s\t%s\n' % (image('mode1.cue'), mountpoint))
+        self.assertIn('mounted at:  ' + mountpoint, run('info', image('mode1.cue')).stdout)
+
+        self.assertEqual(self.mount(image('mode1.bin')), mountpoint)   # already mounted
+        self.assertEqual(len(run('list').stdout.splitlines()), 1)
+
+        with self.assertRaises(OSError):
+            open(os.path.join(mountpoint, 'empty'), 'wb')
+
+        busy = run('unmount', image('mode1.cue'), cwd=mountpoint)
+        self.assertEqual(busy.returncode, 1)
+        self.assertIn('in use', busy.stderr)
+
+        self.assertEqual(run('unmount', image('mode1.bin')).returncode, 0)
+        self.assertFalse(mounted(mountpoint))
+        self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'discs'))))
+
+    def test_every_layout_mounts(self):
+        for name, tree in (('mode2.cue', 'rich'), ('bare.img', 'rich'), ('cooked.cue', 'simple'),
+                           ('mixed, v1.cue', 'rich'), ('offset.cue', 'simple'),
+                           ('audiofirst.cue', 'rich'), ('session2.cue', 'rich'),
+                           ('bare.iso', 'simple')):
+            with self.subTest(name):
+                mountpoint = self.mount(image(name))
+                self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, tree)))
+                self.assertEqual(run('unmount', mountpoint).returncode, 0)
+
+    def test_given_mount_point_is_kept(self):
+        mountpoint = os.path.join(T, 'mnt')
+        os.makedirs(mountpoint, exist_ok=True)
+        self.assertEqual(self.mount(image('cooked.cue'), mountpoint), mountpoint)
+        self.assertTrue(os.path.exists(os.path.join(mountpoint, 'readme.txt')))
+        subprocess.run(['fusermount3', '-u', mountpoint], check=True)
+        self.assertTrue(wait_until(lambda: not self.servers(image('cooked.cue'))))
+        self.assertEqual(os.listdir(mountpoint), [])
+
+    def servers(self, path):
+        out = subprocess.run(['pgrep', '-f', 'cuemount mount ' + path],
+                             capture_output=True, text=True).stdout.split()
+        return [int(pid) for pid in out]
+
+    def test_killed_server_leaves_nothing_behind(self):
+        mountpoint = self.mount(image('mode1.cue'))
+        pids = self.servers(image('mode1.cue'))
+        self.assertEqual(len(pids), 2)                    # the guardian and the server
+        os.kill(max(pids), signal.SIGKILL)                # the server was forked last
+        self.assertTrue(wait_until(lambda: not mounted(mountpoint)))
+        self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'discs'))))
+        self.assertTrue(wait_until(lambda: not self.servers(image('mode1.cue'))))
+
+    def test_failures_are_reported(self):
+        for args, message in ((('mount', image('audioonly.cue')), 'no data track'),
+                              (('mount', image('mode1.scram')), 'does not look like a CD image'),
+                              (('mount', image('mode1.cue'), '/nonexistent'), 'not a directory'),
+                              (('unmount', image('mode1.cue')), 'is not mounted')):
+            result = run(*args)
+            self.assertEqual(result.returncode, 1, args)
+            self.assertIn(message, result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(T, 'discs')))
+
+
+if __name__ == '__main__':
+    unittest.main()

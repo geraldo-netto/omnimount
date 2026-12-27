@@ -1,0 +1,167 @@
+"""The contracts between the layers of cuemount.
+
+Mounting an image is a chain of three translations.  Each step sits behind one
+of the interfaces defined here, so a new image format or filesystem is a new
+implementation of an interface and nothing else has to change:
+
+    file on disk
+        |   ContainerFormat.open()          cuemount.containers
+        v
+    Container  -- its Tracks -->  BlockSource
+        |   FilesystemFormat.open()         cuemount.filesystems
+        v
+    Volume  -- a tree of Nodes -->  the FUSE server  (cuemount.fuse)
+
+This module holds only definitions: it does no I/O and imports nothing from
+the rest of the package.
+"""
+
+from __future__ import annotations
+
+import stat
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Optional, Sequence
+
+BLOCK = 2048        # size of a logical block: the user data of one CD sector
+ROOT_INO = 1        # inode number of every Volume's root directory
+
+
+class ImageError(Exception):
+    """The image cannot be used.  The message is shown to the user as it is."""
+
+
+# --------------------------------------------------------------------------
+# Containers: how an image file stores the tracks of a disc
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Track:
+    """One track of a disc image.  Formats may subclass it to carry more."""
+
+    number: int       # as numbered on the disc, starting at 1
+    kind: str         # for people, e.g. "MODE1/2352" or "AUDIO"
+    is_data: bool     # False for audio and anything else without user data blocks
+    file: str         # the file that holds the track's data
+    address: int      # block address of the track's first block on the disc (best guess)
+
+
+class BlockSource(ABC):
+    """The user data of one data track: 2048-byte blocks, the first being block 0.
+
+    Sector headers, error correction, compression and the like are the
+    implementation's business; callers only ever see user data.
+    """
+
+    @property
+    @abstractmethod
+    def layout(self) -> str:
+        """How the data is stored, for people: "2352 bytes/sector, user data at +16"."""
+
+    @abstractmethod
+    def read(self, pos: int, size: int) -> bytes:
+        """Return `size` bytes starting `pos` bytes into the track.
+
+        Fewer bytes (possibly none) are returned only where the image ends.
+        Raises OSError when the data cannot be read.  Must be safe to call
+        from several threads at once.
+        """
+
+    def close(self) -> None:
+        """Release the files held open.  The source is not used afterwards."""
+
+
+class Container(ABC):
+    """An opened disc image."""
+
+    path: str                   # canonical path identifying the image
+    tracks: Sequence[Track]     # in disc order
+
+    @abstractmethod
+    def open_track(self, track: Track) -> BlockSource:
+        """Open one of `self.tracks` for reading.  Raises ImageError."""
+
+
+class ContainerFormat(ABC):
+    """A kind of disc image, such as "cue sheet with .bin files"."""
+
+    name: str
+
+    @abstractmethod
+    def claim(self, path: str) -> Optional[str]:
+        """Say whether the file at `path` belongs to an image of this format.
+
+        Returns the canonical path of that image, or None.  The image may be a
+        different file from the one asked about: a .bin belongs to the cue
+        sheet that names it.  This is called before anything is opened and for
+        files that are not images at all, so it must be cheap and must not raise.
+        """
+
+    @abstractmethod
+    def open(self, path: str) -> Container:
+        """Open the image whose canonical path is `path`.  Raises ImageError."""
+
+
+# --------------------------------------------------------------------------
+# Filesystems: what the blocks of a track mean
+# --------------------------------------------------------------------------
+
+class Node:
+    """A file, directory or symbolic link in a Volume."""
+
+    __slots__ = ('ino', 'parent', 'name', 'mode', 'nlink', 'size', 'mtime', 'target')
+
+    def __init__(self, ino: int, parent: int, name: bytes, mode: int):
+        self.ino = ino                        # unique within the volume, never reused
+        self.parent = parent                  # ino of the containing directory
+        self.name = name                      # no "/" or NUL; never "." or ".."
+        self.mode = mode                      # st_mode: file type and permissions
+        self.nlink = 1
+        self.size = 0                         # in bytes
+        self.mtime = 0                        # seconds since the Unix epoch
+        self.target: Optional[bytes] = None   # where a symbolic link points
+
+    @property
+    def is_dir(self) -> bool:
+        return stat.S_ISDIR(self.mode)
+
+
+class Volume(ABC):
+    """A read-only filesystem.  Every method must be safe to call from several threads."""
+
+    label: str          # volume name, may be empty
+    system_id: str      # what the disc says it was made for, may be empty
+    block_count: int    # size of the filesystem in 2048-byte blocks
+    naming: str         # where file names come from, for people: "Joliet"
+
+    @abstractmethod
+    def node(self, ino: int) -> Optional[Node]:
+        """The node with that inode number, if it has been handed out.  The
+        root directory always exists and has inode number ROOT_INO."""
+
+    @abstractmethod
+    def lookup(self, directory: Node, name: bytes) -> Optional[Node]:
+        """The entry called `name` in `directory`, or None."""
+
+    @abstractmethod
+    def children(self, directory: Node) -> Sequence[Node]:
+        """The entries of `directory`, always in the same order."""
+
+    @abstractmethod
+    def read(self, node: Node, offset: int, size: int) -> bytes:
+        """Up to `size` bytes of a file's contents; fewer only at its end."""
+
+    def node_count(self) -> int:
+        """How many nodes are known so far (reported by statfs)."""
+        return 0
+
+
+class FilesystemFormat(ABC):
+    """A kind of filesystem, such as ISO 9660."""
+
+    name: str
+
+    @abstractmethod
+    def open(self, source: BlockSource, track: Track) -> Optional[Volume]:
+        """Return the Volume stored on `source`, or None when the track does
+        not hold this filesystem.  `track` describes where `source` came from."""
