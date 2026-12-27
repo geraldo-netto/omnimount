@@ -27,12 +27,19 @@ from cuemount import containers, filesystems                      # noqa: E402
 from cuemount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
 from cuemount.filesystems.iso9660 import Iso9660                  # noqa: E402
-from cuemount.images import image_key, open_image                 # noqa: E402
+from cuemount.images import image_key, open_image, select_track   # noqa: E402
 
 CUEMOUNT = os.environ.get('CUEMOUNT_BIN') or os.path.join(ROOT, 'cuemount')   # command under test
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
 T = None                # temporary directory holding the fixtures
 ISO = {}                # name -> bytes of a plain .iso built by genisoimage
+BUILDERS = []           # functions that add a format's fixtures; run by setUpModule
+LAYOUTS = []            # (image file, tree it must show) for the mount test
+
+
+def fixtures(build):
+    BUILDERS.append(build)
+    return build
 
 
 # --------------------------------------------------------------------------
@@ -140,6 +147,8 @@ def setUpModule():
     write(os.path.join(img, 'session2.cue'),                      # data track at 02:40:00
           'FILE "session2.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n'
           '  TRACK 02 MODE1/2352\n    PREGAP %s\n    INDEX 01 %s\n' % (msf(11950), msf(50)))
+    for build in BUILDERS:
+        build()
 
 
 def tearDownModule():
@@ -246,7 +255,7 @@ class Contracts(unittest.TestCase):
 # Containers, against the BlockSource contract
 # --------------------------------------------------------------------------
 
-class Containers(unittest.TestCase):
+class ContainerCase(unittest.TestCase):
 
     def check_source(self, source, expected):
         """What every BlockSource must do, whatever the format behind it."""
@@ -264,9 +273,11 @@ class Containers(unittest.TestCase):
     def open(self, name, number=None):
         fmt, key = containers.identify(image(name))
         container = fmt.open(key)
-        from cuemount.images import select_track
         chosen = select_track(container, number)
         return container, chosen, container.open_track(chosen)
+
+
+class Containers(ContainerCase):
 
     def test_cue_mode1(self):
         container, chosen, source = self.open('mode1.cue')
@@ -348,6 +359,89 @@ class Containers(unittest.TestCase):
         with self.assertRaisesRegex(ImageError, 'no filesystem found'):
             write(image('junk.bin'), SYNC + bytes([0, 0, 0, 1]) + os.urandom(2352 * 40))
             open_image(image('junk.bin'))
+
+
+# --------------------------------------------------------------------------
+# CloneCD
+# --------------------------------------------------------------------------
+
+def ccd_text(sessions):
+    """A .ccd index.  `sessions` is a list of (tracks, lead-out address); a track
+    is (number, control, address, mode, index 0, index 1)."""
+    out = ['[CloneCD]', 'Version=3', '[Disc]', 'Sessions=%d' % len(sessions)]
+    count = 0
+
+    def entry(session, point, control, lba):
+        nonlocal count
+        out.extend(['[Entry %d]' % count, 'Session=%d' % session, 'Point=0x%02x' % point,
+                    'ADR=0x01', 'Control=0x%02x' % control, 'TrackNo=0', 'ALBA=-150',
+                    'PLBA=%d' % lba])
+        count += 1
+
+    for number, (tracks, lead_out) in enumerate(sessions, 1):
+        out.extend(['[Session %d]' % number, 'PreGapMode=1', 'PreGapSubC=0'])
+        entry(number, 0xa0, 4, 4350)
+        entry(number, 0xa1, 4, 4350)
+        entry(number, 0xa2, 4, lead_out)
+        for track in tracks:
+            entry(number, track[0], track[1], track[2])
+    for tracks, _ in sessions:
+        for track, _, _, mode, index0, index1 in tracks:
+            out.extend(['[TRACK %d]' % track, 'MODE=%d' % mode])
+            if index0 is not None:
+                out.append('INDEX 0=%d' % index0)
+            out.append('INDEX 1=%d' % index1)
+    return '\r\n'.join(out) + '\r\n'
+
+
+@fixtures
+def build_clonecd():
+    rr, n = ISO['rr'], len(ISO['rr']) // BLOCK
+    # one data track
+    write(image('clone.img'), raw_sectors(rr, 1))
+    write(image('clone.ccd'), ccd_text([([(1, 4, 0, 1, None, 0)], n)]))
+    # mode 2 data, then audio with a 150-sector pregap that is part of the file
+    write(image('clonemix.img'), raw_sectors(rr, 2) + os.urandom(2352 * 180))
+    write(image('clonemix.ccd'), ccd_text([([(1, 4, 0, 2, None, 0),
+                                              (2, 0, n + 150, 0, n, n + 150)], n + 180)]))
+    # an audio session, then a data session: 11400 sectors apart on disc, adjacent in the file
+    write(image('clone2.img'), os.urandom(2352 * 40) + raw_sectors(ISO['session2'], 1))
+    write(image('clone2.ccd'), ccd_text([
+        ([(1, 0, 0, 0, None, 0)], 40),
+        ([(2, 4, 12000, 1, None, 12000)], 12000 + len(ISO['session2']) // BLOCK)]))
+    write(image('notclone.ccd'), 'something else entirely')
+    LAYOUTS.extend([('clone.ccd', 'rich'), ('clonemix.img', 'rich'), ('clone2.ccd', 'rich')])
+
+
+class CloneCD(ContainerCase):
+
+    def test_single_data_track(self):
+        container, chosen, source = self.open('clone.ccd')
+        self.assertEqual((chosen.number, chosen.kind, chosen.file),
+                         (1, 'MODE1/2352', image('clone.img')))
+        self.check_source(source, ISO['rr'])
+
+    def test_data_then_audio(self):
+        container, chosen, source = self.open('clonemix.ccd')
+        self.assertEqual([(t.number, t.is_data, t.kind) for t in container.tracks],
+                         [(1, True, 'MODE2/2352'), (2, False, 'AUDIO')])
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
+        self.check_source(source, ISO['rr'])              # stops before the audio pregap
+        audio = container.tracks[1]
+        self.assertEqual(audio.offset, (len(ISO['rr']) // BLOCK + 150) * 2352)
+
+    def test_second_session_follows_the_first_in_the_file(self):
+        _, chosen, source = self.open('clone2.ccd')
+        self.assertEqual((chosen.number, chosen.address, chosen.offset), (2, 12000, 40 * 2352))
+        self.check_source(source, ISO['session2'])
+
+    def test_claims(self):
+        self.assertEqual(image_key(image('clone.img')), image('clone.ccd'))
+        self.assertEqual(containers.image_of(image('clone.ccd')), image('clone.ccd'))
+        self.assertEqual(containers.image_of(image('clone.img')), image('clone.ccd'))
+        self.assertIsNone(containers.image_of(image('notclone.ccd')))
+        with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
+            open_image(image('notclone.ccd'))
 
 
 # --------------------------------------------------------------------------
@@ -507,10 +601,10 @@ class Mounting(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'discs'))))
 
     def test_every_layout_mounts(self):
-        for name, tree in (('mode2.cue', 'rich'), ('bare.img', 'rich'), ('cooked.cue', 'simple'),
+        for name, tree in [('mode2.cue', 'rich'), ('bare.img', 'rich'), ('cooked.cue', 'simple'),
                            ('mixed, v1.cue', 'rich'), ('offset.cue', 'simple'),
                            ('audiofirst.cue', 'rich'), ('session2.cue', 'rich'),
-                           ('bare.iso', 'simple')):
+                           ('bare.iso', 'simple')] + LAYOUTS:
             with self.subTest(name):
                 mountpoint = self.mount(image(name))
                 self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, tree)))

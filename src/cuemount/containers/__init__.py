@@ -3,13 +3,14 @@ in a module here and add it to FORMATS."""
 
 import os
 
+from .ccd import CloneCdFormat
 from .cue import CueSheetFormat
 from .raw import RawImageFormat
 
 RAW = RawImageFormat()
 
 # Asked in this order; the first to claim a file gets it.
-FORMATS = (CueSheetFormat(), RAW)
+FORMATS = (CueSheetFormat(), CloneCdFormat(), RAW)
 
 
 def identify(path):
