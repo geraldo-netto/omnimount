@@ -137,6 +137,7 @@ class Node:
 class Volume(ABC):
     """A read-only filesystem.  Every method must be safe to call from several threads."""
 
+    filesystem: str     # what kind of filesystem this is, for people: "ISO 9660"
     label: str          # volume name, may be empty
     system_id: str      # what the disc says it was made for, may be empty
     block_count: int    # size of the filesystem in 2048-byte blocks

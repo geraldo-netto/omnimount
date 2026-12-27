@@ -53,14 +53,15 @@ def detect_layout(fd, offset=0):
     """Guess (bytes per sector, user data offset) from the contents, or None.
 
     Raw sectors announce themselves with a sync pattern.  Without one, the only
-    clue is the ISO 9660 signature, which sits in sector 16 wherever each
-    sector size would put it.
+    clue is the signature of an ISO 9660 or High Sierra volume, which sits in
+    sector 16 wherever each sector size would put it.
     """
     head = os.pread(fd, 16, offset)
     if head[:12] == SYNC:
         return 2352, (24 if head[15] == 2 else 16)
     for sector_size, data_offset in ((2048, 0), (2336, 8), (2352, 16), (2352, 24)):
-        if os.pread(fd, 6, offset + 16 * sector_size + data_offset)[1:6] == b'CD001':
+        start = os.pread(fd, 14, offset + 16 * sector_size + data_offset)
+        if start[1:6] == b'CD001' or start[9:14] == b'CDROM':
             return sector_size, data_offset
     return None
 

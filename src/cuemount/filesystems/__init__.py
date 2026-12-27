@@ -1,9 +1,10 @@
 """Filesystems.  To support a new one, implement cuemount.api.FilesystemFormat
 in a module here and add it to FORMATS."""
 
+from .highsierra import HighSierra
 from .iso9660 import Iso9660
 
-FORMATS = (Iso9660(),)      # tried in this order
+FORMATS = (Iso9660(), HighSierra())      # tried in this order
 
 
 def open_volume(source, track):

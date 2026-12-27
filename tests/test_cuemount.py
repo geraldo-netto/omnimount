@@ -8,6 +8,7 @@ filesystems against the Volume contract (both without mounting anything), and
 the last group mounts for real through the command line (needs fusermount3).
 """
 
+import calendar
 import hashlib
 import os
 import shutil
@@ -27,6 +28,7 @@ from cuemount import containers, filesystems                      # noqa: E402
 from cuemount.containers.sectors import SpanSource                # noqa: E402
 from cuemount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
+from cuemount.filesystems.highsierra import HighSierra            # noqa: E402
 from cuemount.filesystems.iso9660 import Iso9660                  # noqa: E402
 from cuemount.images import image_key, open_image, select_track   # noqa: E402
 
@@ -876,6 +878,121 @@ class Iso9660Volumes(unittest.TestCase):
         self.assertIsNone(filesystems.open_volume(MemorySource(bytes(40 * BLOCK)), track()))
 
 
+def high_sierra(iso):
+    """Rewrite a plain ISO 9660 image the way its predecessor laid things out.
+
+    Volume descriptors start with their own block number and say CDROM, a
+    directory record keeps its flags where ISO 9660 put the time zone, and
+    times are therefore in GMT.
+    """
+    out = bytearray(iso)
+
+    def u32(at):
+        return struct.unpack_from('<I', iso, at)[0]
+
+    def record(rec):
+        rec = bytearray(rec)
+        zone = struct.unpack_from('b', rec, 24)[0]
+        if rec[19]:
+            gmt = time.gmtime(calendar.timegm((rec[18] + 1900, *rec[19:24])) - zone * 900)
+            rec[18:24] = bytes([gmt.tm_year - 1900, *gmt[1:6]])
+        rec[24], rec[25] = rec[25], 0
+        return bytes(rec)
+
+    n = 16
+    while iso[n * BLOCK + 1:n * BLOCK + 6] == b'CD001':
+        old, vd = iso[n * BLOCK:(n + 1) * BLOCK], bytearray(BLOCK)
+        vd[0:8] = struct.pack('<I', n) + struct.pack('>I', n)
+        vd[8], vd[9:14], vd[14] = old[0], b'CDROM', 1
+        if old[0] == 1:
+            vd[16:80] = old[8:72]                   # system and volume names
+            vd[88:96] = old[80:88]                  # size of the volume
+            vd[128:152] = old[120:144]              # set, block and path table sizes
+            vd[180:214] = record(old[156:190])      # root directory
+        out[n * BLOCK:(n + 1) * BLOCK] = vd
+        n += 1
+
+    seen, todo = set(), [(u32(16 * BLOCK + 158), u32(16 * BLOCK + 166))]
+    while todo:
+        lba, size = todo.pop()
+        if lba in seen:
+            continue
+        seen.add(lba)
+        p, end = lba * BLOCK, lba * BLOCK + size
+        while p < end:
+            length = iso[p]
+            if not length:
+                p = (p // BLOCK + 1) * BLOCK
+                continue
+            rec = iso[p:p + length]
+            out[p:p + length] = record(rec)
+            if rec[25] & 2 and rec[33:33 + rec[32]] not in (b'\x00', b'\x01'):
+                todo.append((u32(p + 2), u32(p + 10)))
+            p += length
+    return bytes(out)
+
+
+@fixtures
+def build_highsierra():
+    ISO['hs'] = high_sierra(ISO['plain'])
+    write(image('hs.iso'), ISO['hs'])
+    write(image('hsraw.bin'), raw_sectors(ISO['hs'], 1))
+    write(image('hsraw.cue'),
+          'FILE "hsraw.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n')
+    LAYOUTS.extend([('hs.iso', 'simple'), ('hsraw.cue', 'simple')])
+
+
+class HighSierraVolumes(ContainerCase):
+
+    def volume(self):
+        volume = HighSierra().open(MemorySource(ISO['hs']), track())
+        self.assertIsInstance(volume, Volume)
+        return volume
+
+    def test_same_tree_as_the_iso_9660_volume_it_was_made_from(self):
+        volume = self.volume()
+        self.assertEqual((volume.filesystem, volume.naming, volume.label),
+                         ('High Sierra', 'plain', 'PLAIN'))
+        self.assertEqual(volume.system_id,
+                         Iso9660().open(MemorySource(ISO['plain']), track()).system_id)
+        self.assertEqual(volume.block_count * BLOCK, len(ISO['hs']))
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'simple')))
+
+    def test_times_have_no_time_zone(self):
+        volume = self.volume()
+        root = volume.node(ROOT_INO)
+        for name in ('readme.txt', 'sub'):
+            self.assertEqual(volume.lookup(root, name.encode()).mtime,
+                             int(os.stat(os.path.join(T, 'simple', name)).st_mtime), name)
+        self.assertGreater(root.mtime, 0)
+
+    def test_each_reader_takes_only_its_own_format(self):
+        hs, iso = MemorySource(ISO['hs']), MemorySource(ISO['plain'])
+        self.assertIsNone(Iso9660().open(hs, track()))
+        self.assertIsNone(HighSierra().open(iso, track()))
+        self.assertEqual(filesystems.open_volume(hs, track()).filesystem, 'High Sierra')
+        self.assertEqual(filesystems.open_volume(iso, track()).filesystem, 'ISO 9660')
+
+    def test_no_rock_ridge_or_joliet_is_looked_for(self):
+        # an ISO 9660 volume with both, re-labelled: the plain names must be used
+        volume = HighSierra().open(MemorySource(high_sierra(ISO['rr'])), track())
+        self.assertEqual(volume.naming, 'plain')
+        self.assertIsNotNone(volume.lookup(volume.node(ROOT_INO), b'run.sh'))
+
+    def test_bare_image_without_sector_headers_is_recognised(self):
+        _, chosen, source = self.open('hs.iso')
+        self.assertEqual((chosen.kind, source.layout),
+                         ('raw image', '2048 bytes/sector, user data at +0'))
+        self.check_source(source, ISO['hs'])
+
+    def test_inside_raw_sectors(self):
+        opened = open_image(image('hsraw.cue'), None)
+        self.assertEqual(opened.volume.filesystem, 'High Sierra')
+        self.assertEqual(describe_volume(opened.volume),
+                         describe_dir(os.path.join(T, 'simple')))
+        opened.source.close()
+
+
 # --------------------------------------------------------------------------
 # Mounting for real
 # --------------------------------------------------------------------------
@@ -918,6 +1035,8 @@ class Mounting(unittest.TestCase):
         self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, 'rich')))
         self.assertEqual(run('list').stdout, '%s\t%s\n' % (image('mode1.cue'), mountpoint))
         self.assertIn('mounted at:  ' + mountpoint, run('info', image('mode1.cue')).stdout)
+        self.assertIn('filesystem:  ISO 9660\n', run('info', image('mode1.cue')).stdout)
+        self.assertIn('filesystem:  High Sierra\n', run('info', image('hs.iso')).stdout)
 
         self.assertEqual(self.mount(image('mode1.bin')), mountpoint)   # already mounted
         self.assertEqual(len(run('list').stdout.splitlines()), 1)

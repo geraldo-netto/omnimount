@@ -1,4 +1,8 @@
-"""ISO 9660, with the Joliet and Rock Ridge extensions."""
+"""ISO 9660, with the Joliet and Rock Ridge extensions.
+
+The few places where its predecessor High Sierra differs are class attributes
+of IsoVolume, so that filesystems/highsierra.py only has to change those.
+"""
 
 import calendar
 import errno
@@ -59,6 +63,16 @@ class IsoVolume(Volume):
     session numbers its blocks from the start of the disc, not of its track.
     """
 
+    filesystem = 'ISO 9660'
+    SIGNATURE = b'CD001'
+    SIGNATURE_AT = 1        # in a volume descriptor; its type is the byte before,
+                            # the system and volume names follow at fixed distances
+    ROOT_RECORD_AT = 156    # the root directory's record in the primary descriptor
+    CREATED_AT = 813        # the volume's creation time there, or None
+    FLAGS_AT = 25           # in a directory record
+    DATE_BYTES = 7          # length of a directory record's timestamp
+    EXTENSIONS = True       # whether Joliet and Rock Ridge can occur
+
     def __init__(self, source, base=0):
         self.source = source
         self.base = base
@@ -67,22 +81,23 @@ class IsoVolume(Volume):
         self._next_ino = ROOT_INO + 1
 
         primary = joliet = None
+        sig, root_at = self.SIGNATURE_AT, self.ROOT_RECORD_AT
         for n in range(16, 16 + 64):
             vd = self._blocks(base + n, BLOCK)
-            if len(vd) < BLOCK or vd[1:6] != b'CD001' or vd[0] == 255:
+            if len(vd) < BLOCK or vd[sig:sig + 5] != self.SIGNATURE or vd[sig - 1] == 255:
                 break
-            if vd[0] == 1 and primary is None:
+            if vd[sig - 1] == 1 and primary is None:
                 primary = vd
-            elif vd[0] == 2 and joliet is None and \
+            elif vd[sig - 1] == 2 and self.EXTENSIONS and joliet is None and \
                     bytes(vd[88:91]) in (b'%/@', b'%/C', b'%/E'):
                 joliet = vd
         if primary is None:
-            raise ImageError('no ISO 9660 primary volume descriptor')
+            raise ImageError('no %s primary volume descriptor' % self.filesystem)
 
-        self.label = bytes(primary[40:72]).decode('latin-1').strip(' \0')
-        self.system_id = bytes(primary[8:40]).decode('latin-1').strip(' \0')
-        self.block_count = _u32(primary, 80)
-        self._rr_skip = self._detect_rock_ridge(primary)
+        self.label = bytes(primary[sig + 39:sig + 71]).decode('latin-1').strip(' \0')
+        self.system_id = bytes(primary[sig + 7:sig + 39]).decode('latin-1').strip(' \0')
+        self.block_count = _u32(primary, sig + 79)
+        self._rr_skip = self._detect_rock_ridge(primary) if self.EXTENSIONS else None
         self.rock_ridge = self._rr_skip is not None
         self.joliet = joliet is not None and not self.rock_ridge
         if self.joliet:
@@ -92,9 +107,11 @@ class IsoVolume(Volume):
         vd = joliet if self.joliet else primary
 
         root = IsoNode(ROOT_INO, ROOT_INO, b'', stat.S_IFDIR | 0o555)
-        root.extents = [(_u32(vd, 158) + vd[157], _u32(vd, 166))]
+        root.extents = [(_u32(vd, root_at + 2) + vd[root_at + 1], _u32(vd, root_at + 10))]
         root.size = root.extents[0][1]
-        root.mtime = _iso_time(vd[174:181]) or _long_time(vd[813:830])
+        root.mtime = _iso_time(vd[root_at + 18:root_at + 18 + self.DATE_BYTES])
+        if not root.mtime and self.CREATED_AT:
+            root.mtime = _long_time(vd[self.CREATED_AT:self.CREATED_AT + 17])
         self._nodes[ROOT_INO] = root
 
     def _blocks(self, lba, size, offset=0):
@@ -143,7 +160,8 @@ class IsoVolume(Volume):
     def _detect_rock_ridge(self, pvd):
         """Return the per-record SUSP skip length, or None without Rock Ridge."""
         try:
-            rec = self._blocks(_u32(pvd, 158) + pvd[157], BLOCK)
+            root_at = self.ROOT_RECORD_AT
+            rec = self._blocks(_u32(pvd, root_at + 2) + pvd[root_at + 1], BLOCK)
             if len(rec) < 34 or rec[0] < 34:
                 return None
             su = rec[34:rec[0]]
@@ -275,7 +293,7 @@ class IsoVolume(Volume):
                 raw_name = rec[33:33 + namelen]
                 if bytes(raw_name) in (b'\x00', b'\x01'):
                     continue
-                flags = rec[25]
+                flags = rec[self.FLAGS_AT]
                 extent = (_u32(rec, 2) + rec[1], _u32(rec, 10))
 
                 if pending is not None:
@@ -287,7 +305,7 @@ class IsoVolume(Volume):
                 if flags & 4:                    # associated file
                     continue
 
-                info = {'mtime': _iso_time(rec[18:25])}
+                info = {'mtime': _iso_time(rec[18:18 + self.DATE_BYTES])}
                 if self.rock_ridge:
                     self._rock_ridge(rec[33 + namelen + (1 - namelen % 2):], info)
                     if info.get('relocated'):
@@ -352,29 +370,32 @@ class IsoVolume(Volume):
         node.children = children
 
 
-def _has_volume(source, base):
-    """True when a volume descriptor and a sane root directory are readable."""
-    try:
-        pvd = source.read(16 * BLOCK, BLOCK)
-        if len(pvd) < BLOCK or pvd[1:6] != b'CD001':
+    @classmethod
+    def found_on(cls, source, base):
+        """True when a volume descriptor and a sane root directory are readable."""
+        sig, root_at = cls.SIGNATURE_AT, cls.ROOT_RECORD_AT
+        try:
+            pvd = source.read(16 * BLOCK, BLOCK)
+            if len(pvd) < BLOCK or pvd[sig:sig + 5] != cls.SIGNATURE:
+                return False
+            lba, length = _u32(pvd, root_at + 2), _u32(pvd, root_at + 10)
+            if lba < base:
+                return False
+            dot = source.read((lba - base) * BLOCK, 34)
+            return len(dot) == 34 and dot[0] >= 34 and dot[32] == 1 and dot[33] == 0 \
+                and length > 0
+        except OSError:
             return False
-        lba, length = _u32(pvd, 158), _u32(pvd, 166)
-        if lba < base:
-            return False
-        dot = source.read((lba - base) * BLOCK, 34)
-        return len(dot) == 34 and dot[0] >= 34 and dot[32] == 1 and dot[33] == 0 \
-            and length > 0
-    except OSError:
-        return False
 
 
 class Iso9660(FilesystemFormat):
     name = 'ISO 9660'
+    volume_class = IsoVolume
 
     def open(self, source, track):
         # Block numbers normally count from the start of the track; a volume
         # written for a later session counts from the start of the disc.
         for base in dict.fromkeys((0, track.address)):
-            if _has_volume(source, base):
-                return IsoVolume(source, base)
+            if self.volume_class.found_on(source, base):
+                return self.volume_class(source, base)
         return None

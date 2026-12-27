@@ -72,6 +72,7 @@ def cmd_info(args):
     if track.file != image.key:
         print('data file:   %s' % track.file)
     print('layout:      track %d, %s (%s)' % (track.number, track.kind, image.source.layout))
+    print('filesystem:  %s' % volume.filesystem)
     print('volume:      %s' % (volume.label or '(unnamed)'))
     if volume.system_id:
         print('system:      %s' % volume.system_id)
