@@ -550,5 +550,81 @@ class Mounting(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(T, 'discs')))
 
 
+# --------------------------------------------------------------------------
+# The Nemo extension's menu logic (not Nemo itself)
+# --------------------------------------------------------------------------
+
+def load_extension():
+    try:
+        import gi
+        gi.require_version('Nemo', '3.0')
+        from gi.repository import Nemo  # noqa: F401
+    except (ImportError, ValueError):
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('nemo_cuemount',
+                                                  os.path.join(ROOT, 'nemo-cuemount.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FileInfo:
+    """What Nemo hands an extension for a selected file, reduced to what is used."""
+
+    def __init__(self, path, scheme='file'):
+        self.path, self.scheme = path, scheme
+
+    def get_uri_scheme(self):
+        return self.scheme
+
+    def is_directory(self):
+        return os.path.isdir(self.path)
+
+    def get_location(self):
+        return self
+
+    def get_path(self):
+        return self.path
+
+
+EXTENSION = load_extension()
+
+
+@unittest.skipUnless(EXTENSION, "needs Nemo's Python bindings")
+class NemoExtension(unittest.TestCase):
+
+    def labels(self, *paths, **kw):
+        items = EXTENSION.CueMountExtension().get_file_items(None, [FileInfo(p, **kw) for p in paths])
+        return [item.props.label for item in items]
+
+    def test_uses_the_helper_from_this_tree(self):
+        self.assertEqual(EXTENSION.find_helper(), CUEMOUNT if 'CUEMOUNT_BIN' not in os.environ
+                         else os.path.join(ROOT, 'cuemount'))
+        self.assertIsNotNone(EXTENSION.CUEMOUNT)
+
+    def test_menu_is_offered_for_images_only(self):
+        self.assertEqual(self.labels(image('mode1.cue')), ['Mount Disc Image'])
+        self.assertEqual(self.labels(image('mode1.bin')), ['Mount Disc Image'])
+        self.assertEqual(self.labels(image('bare.img')), ['Mount Disc Image'])
+        for other in ('bare.iso', 'mode1.scram', 'missing.cue.txt'):
+            self.assertEqual(self.labels(image(other)), [], other)
+        self.assertEqual(self.labels(os.path.join(T, 'img')), [])                   # a folder
+        self.assertEqual(self.labels(image('mode1.cue'), image('mode2.cue')), [])   # two files
+        self.assertEqual(self.labels(image('mode1.cue'), scheme='sftp'), [])
+
+    @unittest.skipUnless(shutil.which('fusermount3') and os.path.exists('/dev/fuse'),
+                         'mounting needs fusermount3 and /dev/fuse')
+    def test_menu_follows_the_mount_state(self):
+        mountpoint = run('mount', image('mode1.cue')).stdout.strip()
+        try:
+            self.assertEqual(self.labels(image('mode1.cue')), ['Unmount Disc Image'])
+            self.assertEqual(self.labels(image('mode1.bin')), ['Unmount Disc Image'])
+            self.assertEqual(self.labels(image('mode2.cue')), ['Mount Disc Image'])
+        finally:
+            run('unmount', mountpoint)
+        self.assertEqual(self.labels(image('mode1.cue')), ['Mount Disc Image'])
+
+
 if __name__ == '__main__':
     unittest.main()

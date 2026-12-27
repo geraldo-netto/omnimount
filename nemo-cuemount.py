@@ -1,13 +1,15 @@
-"""Nemo extension: mount CUE/BIN (raw CD-ROM) images from the right-click menu.
+"""Nemo extension: mount disc images (CUE/BIN and friends) from the right-click menu.
 
-Adds "Mount Disc Image" / "Unmount Disc Image" to .cue sheets and to raw CD
-images (.bin, .img, ...).  The work is done by the `cuemount` helper, which
-serves the image's filesystem through FUSE without converting it.
+Adds "Mount Disc Image" / "Unmount Disc Image" to the files of disc images
+that the `cuemount` helper can read.  The helper does the work: it serves the
+image's filesystem through FUSE without converting it.  Which files count as
+images, and whether one is mounted, is asked of the helper's own code, so the
+menu and the helper always agree.
 """
 
 import os
-import re
 import shutil
+import sys
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -15,9 +17,6 @@ gi.require_version('Nemo', '3.0')
 from gi.repository import Gio, GLib, GObject, Gtk, Nemo
 
 HELPER = 'cuemount'
-FSTYPE = 'fuse.cuemount'
-RAW_EXTENSIONS = ('.bin', '.img', '.iso', '.mdf', '.raw')
-SYNC = b'\x00' + b'\xff' * 10 + b'\x00'      # start of every raw CD data sector
 
 
 def find_helper():
@@ -29,67 +28,49 @@ def find_helper():
     return None
 
 
-def sibling_cue(path):
-    stem = os.path.splitext(path)[0]
-    for ext in ('.cue', '.CUE', '.Cue'):
-        if os.path.isfile(stem + ext):
-            return stem + ext
-    return None
+def load_cuemount():
+    """Import the cuemount package the helper is made of.
 
-
-def is_disc_image(path):
-    """Cue sheets, and raw images that the stock disk image mounter cannot open."""
-    lower = path.lower()
-    if lower.endswith('.cue'):
-        return True
-    if not lower.endswith(RAW_EXTENSIONS):
-        return False
-    try:
-        with open(path, 'rb') as f:
-            if f.read(12) == SYNC:
-                return True
-    except OSError:
-        return False
-    return not lower.endswith('.iso') and sibling_cue(path) is not None
-
-
-def mounted_images():
-    """Return {image path: mount point} for every cuemount filesystem."""
-    def unescape(field):
-        return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), field)
-
-    found = {}
-    try:
-        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as f:
-            for line in f:
-                left, _, right = line.partition(' - ')
-                fields, tail = left.split(' '), right.split(' ')
-                if len(fields) > 4 and len(tail) > 1 and tail[0] == FSTYPE:
-                    found[unescape(tail[1])] = unescape(fields[4])
-    except OSError:
-        pass
-    return found
-
-
-def mount_point_of(path):
-    """Where `path` is mounted, or None.  A .bin counts through its cue sheet."""
-    mounts = mounted_images()
-    if not mounts:
+    The installed helper is a zip application, which Python can import from
+    directly; in a source tree the package sits in src/ beside the launcher.
+    """
+    helper = find_helper()
+    if helper is None:
         return None
-    real = os.path.realpath(path)
-    if real in mounts:
-        return mounts[real]
-    if not real.lower().endswith('.cue'):
-        cue = sibling_cue(real)
-        if cue:
-            return mounts.get(os.path.realpath(cue))
-    return None
+    helper = os.path.realpath(helper)
+    source = os.path.join(os.path.dirname(helper), 'src')
+    location = source if os.path.isdir(os.path.join(source, HELPER)) else helper
+    if location not in sys.path:
+        sys.path.insert(0, location)
+    try:
+        from cuemount import containers, mounting
+    except Exception as e:                # never let a broken helper break the file manager
+        print('nemo-cuemount: cannot load %s: %s' % (location, e), file=sys.stderr)
+        return None
+    return containers, mounting
+
+
+CUEMOUNT = load_cuemount()
+
+
+def image_state(path):
+    """(is it a disc image, where it is mounted or None) for a local file."""
+    if CUEMOUNT is None:
+        return False, None
+    containers, mounting = CUEMOUNT
+    try:
+        key = containers.image_of(path)
+        if key is None:
+            return False, None
+        return True, mounting.mounted_images().get(key)
+    except Exception:
+        return False, None
 
 
 class CueMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescProvider):
 
     def get_name_and_desc(self):
-        return ['Cue/Bin Mounter:::Mount CUE/BIN disc images from the context menu']
+        return ['Disc Image Mounter:::Mount CUE/BIN and other disc images from the context menu']
 
     def get_background_items(self, window, current_folder):
         return []
@@ -102,17 +83,20 @@ class CueMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescProv
             return []
         location = info.get_location()
         path = location.get_path() if location else None
-        if not path or not is_disc_image(path):
+        if not path:
+            return []
+        is_image, mountpoint = image_state(path)
+        if not is_image:
             return []
 
-        if mount_point_of(path):
+        if mountpoint:
             item = Nemo.MenuItem(name='CueMount::unmount', label='Unmount Disc Image',
                                  tip='Unmount this disc image',
                                  icon='media-eject-symbolic')
             item.connect('activate', self.on_unmount, window, path)
         else:
             item = Nemo.MenuItem(name='CueMount::mount', label='Mount Disc Image',
-                                 tip='Browse the contents of this CD image without converting it',
+                                 tip='Browse the contents of this disc image without converting it',
                                  icon='media-optical-symbolic')
             item.connect('activate', self.on_mount, window, path)
         return [item]
