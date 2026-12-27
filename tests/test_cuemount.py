@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 
 from cuemount import containers, filesystems                      # noqa: E402
+from cuemount.containers.sectors import SpanSource                # noqa: E402
 from cuemount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
 from cuemount.filesystems.iso9660 import Iso9660                  # noqa: E402
@@ -113,6 +114,10 @@ def setUpModule():
     genisoimage('joliet', 'names', '-J', '-joliet-long', '-V', 'JOLIET')
     genisoimage('plain', 'simple', '-V', 'PLAIN')
     genisoimage('session2', 'rich', '-R', '-C', '0,12000')   # blocks numbered from 12000
+    write(os.path.join(T, 'game/1st_read.bin'), os.urandom(5000))
+    write(os.path.join(T, 'game/music.raw'), bytes(60000))    # stands where audio will be
+    write(os.path.join(T, 'game/zdata/level1.dat'), os.urandom(30000))
+    genisoimage('game', 'game', '-C', '0,45000', '-V', 'GAME')
 
     # the same data in every container layout
     img = os.path.join(T, 'img')
@@ -531,6 +536,85 @@ class Alcohol(ContainerCase):
     def test_damaged_index(self):
         with self.assertRaisesRegex(ImageError, 'damaged'):
             open_image(image('truncated.mds'))
+
+
+# --------------------------------------------------------------------------
+# Dreamcast GD-ROM
+# --------------------------------------------------------------------------
+
+@fixtures
+def build_gdrom():
+    # The game's filesystem, numbered from block 45000, cut in three: the part
+    # holding music.raw becomes an audio track, as on a real disc, so the files
+    # after it end up in a later data track than the directory.
+    game = ISO['game']
+    volume = Iso9660().open(MemorySource(game), track(45000))
+    music = volume.lookup(volume.node(ROOT_INO), b'music.raw')
+    first = music.extents[0][0] - 45000
+    after = first + -(-music.size // BLOCK)
+    assert 16 < first < after < len(game) // BLOCK
+    gd = os.path.join(T, 'img', 'gd')
+    write(os.path.join(gd, 'track01.bin'), raw_sectors(ISO['plain'], 1))
+    write(os.path.join(gd, 'track02.raw'), os.urandom(2352 * 10))
+    write(os.path.join(gd, 'track03.bin'), raw_sectors(game[:first * BLOCK], 1))
+    write(os.path.join(gd, 'track04.raw'), os.urandom(2352 * (after - first)))
+    write(os.path.join(gd, 'Track 05.bin'), raw_sectors(game[after * BLOCK:], 1))
+    write(os.path.join(gd, 'disc.gdi'),
+          '5\r\n1 0 4 2352 track01.bin 0\r\n2 600 0 2352 track02.raw 0\r\n'
+          '3 45000 4 2352 track03.bin 0\r\n4 %d 0 2352 track04.raw 0\r\n'
+          '5 %d 4 2352 "track 05.bin" 0\r\n' % (45000 + first, 45000 + after))
+    write(os.path.join(gd, 'stray.bin'), b'nothing to do with the disc')
+    # a dump of the ordinary CD area only
+    write(image('lowdensity.gdi'), '1\n1 0 4 2048 cooked.iso 0\n')
+    write(image('notes.gdi'), 'not a track list\n')
+    LAYOUTS.extend([('gd/disc.gdi', 'game'), ('gd/Track 05.bin', 'game'),
+                    ('lowdensity.gdi', 'simple')])
+
+
+class GdRom(ContainerCase):
+
+    def test_high_density_area_spans_its_data_tracks(self):
+        container, chosen, source = self.open('gd/disc.gdi')
+        self.assertEqual([(t.number, t.is_data, t.address >= 45000) for t in container.tracks],
+                         [(1, True, False), (2, False, False), (3, True, True),
+                          (4, False, True), (5, True, True)])
+        self.assertEqual((chosen.number, chosen.address), (3, 45000))
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +16, in 2 files')
+        self.check_source(source, ISO['game'])      # the audio between reads as zeros
+
+    def test_mounts_the_game_by_default(self):
+        opened = open_image(image('gd/disc.gdi'))
+        self.assertEqual((opened.track.number, opened.volume.label), (3, 'GAME'))
+        self.assertEqual(describe_volume(opened.volume), describe_dir(os.path.join(T, 'game')))
+        opened.source.close()
+
+    def test_other_tracks_on_request(self):
+        opened = open_image(image('gd/disc.gdi'), 1)
+        self.assertEqual(opened.volume.label, 'PLAIN')
+        opened.source.close()
+        _, _, source = self.open('gd/disc.gdi', 5)   # just that track's own file
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +16')
+        source.close()
+        with self.assertRaisesRegex(ImageError, 'not a data track'):
+            open_image(image('gd/disc.gdi'), 4)
+
+    def test_low_density_only(self):
+        _, chosen, source = self.open('lowdensity.gdi')
+        self.assertEqual((chosen.number, chosen.kind), (1, 'MODE1/2048'))
+        self.check_source(source, ISO['plain'])
+
+    def test_claims(self):
+        index = image('gd/disc.gdi')
+        for name in ('disc.gdi', 'track03.bin', 'Track 05.bin', 'track04.raw'):
+            self.assertEqual(containers.image_of(image('gd/' + name)), index, name)
+        self.assertIsNone(containers.image_of(image('gd/stray.bin')))
+        self.assertIsNone(containers.image_of(image('notes.gdi')))
+
+    def test_span_source(self):
+        a, b = MemorySource(b'A' * 3 * BLOCK), MemorySource(b'B' * BLOCK + b'b' * 10)
+        span = SpanSource([(10, b), (2, a)])
+        whole = bytes(2 * BLOCK) + b'A' * 3 * BLOCK + bytes(5 * BLOCK) + b'B' * BLOCK + b'b' * 10
+        self.check_source(span, whole)
 
 
 # --------------------------------------------------------------------------

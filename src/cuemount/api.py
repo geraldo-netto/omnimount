@@ -81,6 +81,11 @@ class Container(ABC):
     def open_track(self, track: Track) -> BlockSource:
         """Open one of `self.tracks` for reading.  Raises ImageError."""
 
+    def main_track(self) -> Optional[Track]:
+        """The track to use when the user does not choose one.  None, the
+        default, means the first data track."""
+        return None
+
 
 class ContainerFormat(ABC):
     """A kind of disc image, such as "cue sheet with .bin files"."""

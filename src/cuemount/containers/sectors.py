@@ -110,6 +110,51 @@ class SectorFileSource(BlockSource):
             self.fd = None
 
 
+class SpanSource(BlockSource):
+    """Several sources laid end to end, each starting at a given block.
+
+    For a filesystem that spreads over more than one track.  Blocks that no
+    part covers (other tracks lie there) read as zeros.
+    """
+
+    def __init__(self, parts):
+        """`parts` is a list of (first block, BlockSource)."""
+        self.parts = sorted(parts, key=lambda part: part[0])
+
+    @property
+    def layout(self):
+        return '%s, in %d files' % (self.parts[0][1].layout, len(self.parts))
+
+    def read(self, pos, size):
+        if size <= 0:
+            return b''
+        if pos < 0:
+            raise OSError(errno.EINVAL, 'position before the start of the track')
+        out, end = [], pos + size
+        for i, (first, source) in enumerate(self.parts):
+            start = first * BLOCK
+            last = i + 1 == len(self.parts)
+            stop = end if last else min(end, self.parts[i + 1][0] * BLOCK)
+            if pos >= stop:
+                continue
+            if pos < start:                     # before the first part
+                out.append(bytes(min(start, stop) - pos))
+                pos = min(start, stop)
+            if pos < stop:
+                data = source.read(pos - start, stop - pos)
+                out.append(data)
+                if len(data) < stop - pos:
+                    if last:
+                        break                   # the image ends here
+                    out.append(bytes(stop - pos - len(data)))
+                pos = stop
+        return b''.join(out)
+
+    def close(self):
+        for _, source in self.parts:
+            source.close()
+
+
 class SectorContainer(Container):
     """An image whose tracks are all SectorTracks, whatever index describes them."""
 

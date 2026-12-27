@@ -29,6 +29,9 @@ def select_track(container, number=None):
         if not chosen[0].is_data:
             raise ImageError('track %d is %s, not a data track' % (number, chosen[0].kind))
         return chosen[0]
+    main = container.main_track()
+    if main is not None:
+        return main
     for track in container.tracks:
         if track.is_data:
             return track

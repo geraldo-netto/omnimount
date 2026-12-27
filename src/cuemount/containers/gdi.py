@@ -1,0 +1,91 @@
+"""Dreamcast GD-ROM dumps: a .gdi text index naming one file per track.
+
+    3                               number of tracks
+    1 0     4 2352 track01.bin 0    track, start block, 4 = data / 0 = audio,
+    2 600   0 2352 track02.raw 0    sector size, file, offset in the file
+    3 45000 4 2352 track03.bin 0
+
+Blocks 0 to 44999 are an ordinary CD area with little of interest.  The game
+is in the high-density area from block 45000 on.  Its filesystem starts in
+the first data track there, but the files are usually in the last one, with
+audio tracks in between, so that area is read as one source spanning all of
+its data tracks.
+"""
+
+import os
+import re
+
+from ..api import ImageError
+from .indexed import IndexFormat, find_data_file, read_text
+from .sectors import SectorContainer, SectorTrack, SpanSource, default_data_offset
+
+HIGH_DENSITY = 45000
+
+
+class GdRom(SectorContainer):
+
+    def _high_density(self):
+        return [t for t in self.tracks if t.is_data and t.address >= HIGH_DENSITY]
+
+    def main_track(self):
+        area = self._high_density()
+        return area[0] if area else None
+
+    def open_track(self, track):
+        area = self._high_density()
+        if len(area) < 2 or track != area[0]:
+            return super().open_track(track)
+        parts = []
+        try:
+            for t in area:
+                parts.append((t.address - track.address, super().open_track(t)))
+        except ImageError:
+            for _, source in parts:
+                source.close()
+            raise
+        return SpanSource(parts)
+
+
+class GdiFormat(IndexFormat):
+    name = 'GD-ROM'
+    index_suffix = '.gdi'
+    data_suffixes = ('.bin', '.raw', '.iso')
+
+    def is_index(self, path):
+        if not path.lower().endswith(self.index_suffix):
+            return False
+        try:
+            with open(path, 'rb') as f:
+                return f.read(64).split(b'\n', 1)[0].strip().isdigit()
+        except OSError:
+            return False
+
+    def indexes_near(self, path):
+        # Track files are called track01.bin and so on, whatever the index is called.
+        folder = os.path.dirname(path)
+        try:
+            return [os.path.join(folder, name) for name in sorted(os.listdir(folder))
+                    if name.lower().endswith(self.index_suffix)]
+        except OSError:
+            return []
+
+    def parse(self, path):
+        tracks = []
+        for line in read_text(path).splitlines()[1:]:
+            m = re.match(r'\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(?:"([^"]*)"|(\S+))\s+(\d+)', line)
+            if not m:
+                continue
+            number, address, control, sector_size = (int(m.group(i)) for i in range(1, 5))
+            is_data = bool(control & 4)
+            tracks.append(SectorTrack(
+                number=number, kind='MODE1/%d' % sector_size if is_data else 'AUDIO',
+                is_data=is_data, file=find_data_file(path, m.group(5) or m.group(6)),
+                address=address, sector_size=sector_size,
+                data_offset=default_data_offset(sector_size) if is_data else None,
+                offset=int(m.group(7)), blocks=None))
+        if not tracks:
+            raise ImageError('%s lists no tracks' % os.path.basename(path))
+        return tracks
+
+    def open(self, path):
+        return GdRom(path, self.parse(path))
