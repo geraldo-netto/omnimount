@@ -86,6 +86,9 @@ class ContainerFormat(ABC):
     """A kind of disc image, such as "cue sheet with .bin files"."""
 
     name: str
+    suffixes: Sequence[str]     # lower-case endings of the file names such an image is
+                                # made of, index and data files alike; used to rule
+                                # other files out without looking at them
 
     @abstractmethod
     def claim(self, path: str) -> Optional[str]:

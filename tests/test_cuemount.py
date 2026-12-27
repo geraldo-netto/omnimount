@@ -326,6 +326,16 @@ class Containers(unittest.TestCase):
         with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
             open_image(image('mode1.scram'))
 
+    def test_what_a_file_manager_should_offer_to_mount(self):
+        for name, expected in (('mode1.cue', 'mode1.cue'), ('mode1.bin', 'mode1.cue'),
+                               ('cooked.iso', 'cooked.cue'), ('bare.img', 'bare.img'),
+                               ('bare.iso', None),            # the desktop mounts these itself
+                               ('mode1.scram', None), ('audio.bin', None),   # its cue has another name
+                               ('missing.bin', None)):
+            self.assertEqual(containers.image_of(image(name)), expected and image(expected), name)
+        for fmt in containers.FORMATS:
+            self.assertTrue(all(s == s.lower() and s.startswith('.') for s in fmt.suffixes))
+
     def test_errors(self):
         with self.assertRaisesRegex(ImageError, 'no data track'):
             open_image(image('audioonly.cue'))

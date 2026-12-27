@@ -6,28 +6,23 @@ sector size worked out from the contents.
 
 import os
 
-from ..api import Container, ContainerFormat, ImageError, Track
-from .sectors import SectorFileSource, detect_layout, open_readonly
-
-
-class RawImage(Container):
-
-    def __init__(self, path, sector_size, data_offset):
-        self.path = path
-        self.sector_size, self.data_offset = sector_size, data_offset
-        self.tracks = [Track(number=1, kind='raw image', is_data=True, file=path, address=0)]
-
-    def open_track(self, track):
-        return SectorFileSource(open_readonly(self.path), 0, self.sector_size, self.data_offset)
+from ..api import ContainerFormat, ImageError
+from .sectors import SYNC, SectorContainer, SectorTrack, detect_layout, open_readonly
 
 
 class RawImageFormat(ContainerFormat):
-    """The fallback: claims any file, and finds out on opening whether it is one."""
+    """Claims files that begin with a raw sector.  It is also the format of last
+    resort: any file nobody claims is tried as a bare image when opened."""
 
     name = 'raw image'
+    suffixes = ('.bin', '.img', '.iso', '.mdf', '.raw')
 
     def claim(self, path):
-        return path
+        try:
+            with open(path, 'rb') as f:
+                return path if f.read(12) == SYNC else None
+        except OSError:
+            return None
 
     def open(self, path):
         fd = open_readonly(path)
@@ -41,4 +36,7 @@ class RawImageFormat(ContainerFormat):
             raise ImageError('%s does not look like a CD image '
                              '(no raw sector sync and no ISO 9660 signature)'
                              % os.path.basename(path))
-        return RawImage(path, *layout)
+        sector_size, data_offset = layout
+        return SectorContainer(path, [SectorTrack(
+            number=1, kind='raw image', is_data=True, file=path, address=0,
+            sector_size=sector_size, data_offset=data_offset, offset=0, blocks=None)])

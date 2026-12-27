@@ -3,20 +3,39 @@ in a module here and add it to FORMATS."""
 
 import os
 
-from ..api import ImageError
 from .cue import CueSheetFormat
 from .raw import RawImageFormat
 
-# Asked in this order; the first to claim a file gets it.  RawImageFormat
-# claims everything, so it stays last.
-FORMATS = (CueSheetFormat(), RawImageFormat())
+RAW = RawImageFormat()
+
+# Asked in this order; the first to claim a file gets it.
+FORMATS = (CueSheetFormat(), RAW)
 
 
 def identify(path):
-    """Return (format, canonical image path) for the file at `path`."""
+    """Return (format, canonical image path) for the file at `path`.
+
+    A file that no format claims is still tried as a bare image, so that
+    opening it gives a proper error or, for a plain .iso, just works.
+    """
     real = os.path.realpath(path)
     for fmt in FORMATS:
         key = fmt.claim(real)
         if key:
             return fmt, key
-    raise ImageError('%s is not a disc image' % path)
+    return RAW, real
+
+
+def image_of(path):
+    """The canonical path of the image `path` belongs to, or None when it does
+    not look like one.  For file managers deciding whether to offer mounting:
+    cheap, never raises, and silent about plain .iso files that the desktop
+    already knows how to mount."""
+    real = os.path.realpath(path)
+    lower = real.lower()
+    for fmt in FORMATS:
+        if lower.endswith(tuple(fmt.suffixes)):
+            key = fmt.claim(real)
+            if key:
+                return key
+    return None
