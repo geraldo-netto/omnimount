@@ -8,11 +8,12 @@ from .cue import CueSheetFormat
 from .gdi import GdiFormat
 from .mds import MdsFormat
 from .raw import RawImageFormat
+from .toc import CdrdaoFormat
 
 RAW = RawImageFormat()
 
 # Asked in this order; the first to claim a file gets it.
-FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), GdiFormat(), RAW)
+FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), GdiFormat(), CdrdaoFormat(), RAW)
 
 
 def identify(path):

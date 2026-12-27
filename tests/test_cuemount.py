@@ -618,6 +618,74 @@ class GdRom(ContainerCase):
 
 
 # --------------------------------------------------------------------------
+# cdrdao
+# --------------------------------------------------------------------------
+
+@fixtures
+def build_cdrdao():
+    rr, plain = ISO['rr'], ISO['plain']
+    n = len(rr) // BLOCK
+    write(image('dao.bin'), raw_sectors(rr, 1))
+    write(image('dao.toc'), 'CD_ROM\n\n\n// Track 1\nTRACK MODE1_RAW\nNO COPY\n'
+                            'DATAFILE "dao.bin" %s // length in bytes: %d\n' % (msf(n), n * 2352))
+    # data then audio in one file, no offsets given: the audio follows the data
+    write(image('dao mix.bin'), raw_sectors(rr, 2) + os.urandom(2352 * 20))
+    write(image('daomix.toc'),
+          'CD_ROM_XA\n\nTRACK MODE2_RAW\nNO COPY\nDATAFILE "dao mix.bin" %s\n\n'
+          '// Track 2\nTRACK AUDIO\nNO COPY\nNO PRE_EMPHASIS\nTWO_CHANNEL_AUDIO\n'
+          'SILENCE 00:02:00\nFILE "dao mix.bin" 0 00:00:20\nSTART 00:02:00\n' % msf(n))
+    # audio first; the data track has a pregap that is not in the file, an
+    # explicit offset, and subchannel data after every sector
+    write(image('daosub.bin'), os.urandom(2352 * 20) + raw_sectors(plain, 1, 96))
+    write(image('daosub.toc'),
+          'CD_ROM\nTRACK AUDIO\nFILE "daosub.bin" 0 00:00:20\n'
+          'TRACK MODE1_RAW RW\nZERO 00:02:00\nDATAFILE "daosub.bin" #%d %s\nSTART 00:02:00\n'
+          % (2352 * 20, msf(len(plain) // BLOCK)))
+    write(image('daocooked.toc'), 'CD_ROM\nTRACK MODE1\nDATAFILE "cooked.iso"\n')
+    write(image('daoaudio.toc'), 'CD_DA\nTRACK AUDIO\nFILE "audio.bin" 0\n')
+    write(image('dump.toc'), bytes([0, 18, 1, 1, 0, 0x14, 1, 0, 0, 0, 0, 0]))   # another program's
+    LAYOUTS.extend([('dao.toc', 'rich'), ('daomix.toc', 'rich'), ('daosub.bin', 'simple'),
+                    ('daocooked.toc', 'simple')])
+
+
+class Cdrdao(ContainerCase):
+
+    def test_single_data_track(self):
+        _, chosen, source = self.open('dao.toc')
+        self.assertEqual((chosen.number, chosen.kind, chosen.file),
+                         (1, 'MODE1_RAW', image('dao.bin')))
+        self.check_source(source, ISO['rr'])
+
+    def test_tracks_sharing_a_file_follow_each_other(self):
+        container, _, source = self.open('daomix.toc')
+        n = len(ISO['rr']) // BLOCK
+        audio = container.tracks[1]
+        self.assertEqual((audio.is_data, audio.offset, audio.address, audio.blocks),
+                         (False, n * 2352, n + 150, 20))
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
+        self.check_source(source, ISO['rr'])
+
+    def test_pregap_offset_and_subchannel(self):
+        _, chosen, source = self.open('daosub.toc')
+        self.assertEqual((chosen.number, chosen.address, chosen.offset), (2, 170, 2352 * 20))
+        self.assertEqual(source.layout, '2448 bytes/sector, user data at +16')
+        self.check_source(source, ISO['plain'])
+
+    def test_cooked_to_the_end_of_the_file(self):
+        _, chosen, source = self.open('daocooked.toc')
+        self.assertEqual((chosen.kind, chosen.blocks), ('MODE1', None))
+        self.check_source(source, ISO['plain'])
+
+    def test_claims(self):
+        self.assertEqual(image_key(image('dao.bin')), image('dao.toc'))
+        self.assertEqual(containers.image_of(image('daosub.bin')), image('daosub.toc'))
+        self.assertEqual(containers.image_of(image('dao.toc')), image('dao.toc'))
+        self.assertIsNone(containers.image_of(image('dump.toc')))    # not cdrdao's
+        with self.assertRaisesRegex(ImageError, 'no data track'):
+            open_image(image('daoaudio.toc'))
+
+
+# --------------------------------------------------------------------------
 # Filesystems, against the Volume contract
 # --------------------------------------------------------------------------
 
