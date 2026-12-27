@@ -686,6 +686,98 @@ class Cdrdao(ContainerCase):
 
 
 # --------------------------------------------------------------------------
+# Nero
+# --------------------------------------------------------------------------
+
+def nrg_bytes(data, chunks, new=True):
+    """A .nrg file: the sectors, the chunks, the footer pointing at the chunks."""
+    body = b''.join(name + struct.pack('>I', len(payload)) + payload
+                    for name, payload in chunks + [(b'END!', b'')])
+    footer = b'NER5' + struct.pack('>Q', len(data)) if new \
+        else b'NERO' + struct.pack('>I', len(data))
+    return data + body + footer
+
+
+def nrg_dao(tracks, new=True):
+    """A disc-at-once chunk; a track is (sector size, mode, pregap, start, end)."""
+    payload = struct.pack('>I13sBBBBB', 0, b'', 0, 0, 1, 1, len(tracks))
+    for sector_size, mode, pregap, start, end in tracks:
+        payload += struct.pack('>12sHBBH' + ('QQQ' if new else 'III'), b'', sector_size, mode,
+                               0, 1, pregap, start, end)
+    return (b'DAOX' if new else b'DAOI', payload)
+
+
+def nrg_tao(tracks, new=True):
+    """A track-at-once chunk; a track is (offset, size, mode, start block)."""
+    payload = b''.join(struct.pack('>QQ3xBIQ' if new else '>II3xBII', offset, size, mode,
+                                   block, 0) for offset, size, mode, block in tracks)
+    return (b'ETN2' if new else b'ETNF', payload)
+
+
+@fixtures
+def build_nero():
+    rr, plain = ISO['rr'], ISO['plain']
+    # the usual data disc: 2048-byte sectors after a 150-sector pregap
+    gap = 150 * BLOCK
+    write(image('nero.nrg'), nrg_bytes(
+        os.urandom(gap) + plain,
+        [(b'CUEX', bytes(16)), nrg_dao([(2048, 0x00, 0, gap, gap + len(plain))]),
+         (b'SINF', struct.pack('>I', 1)), (b'MTYP', struct.pack('>I', 1))]))
+    # an old file: raw mode 2 data, then audio
+    gap, data = 150 * 2352, raw_sectors(rr, 2)
+    write(image('nero old.NRG'), nrg_bytes(
+        os.urandom(gap) + data + os.urandom(2352 * 20),
+        [nrg_dao([(2352, 0x06, 0, gap, gap + len(data)),
+                  (2352, 0x07, gap + len(data), gap + len(data), gap + len(data) + 2352 * 20)],
+                 new=False)], new=False))
+    # track-at-once, new and old, the second with subchannel data and audio first
+    write(image('nerotao.nrg'), nrg_bytes(plain, [nrg_tao([(0, len(plain), 0x00, 0)])]))
+    data = raw_sectors(rr, 1, 96)
+    write(image('nerotao1.nrg'), nrg_bytes(
+        os.urandom(2352 * 20) + data,
+        [nrg_tao([(0, 2352 * 20, 0x07, 0), (2352 * 20, len(data), 0x0f, 170)], new=False)],
+        new=False))
+    write(image('junk.nrg'), os.urandom(5000))
+    LAYOUTS.extend([('nero.nrg', 'simple'), ('nero old.NRG', 'rich'), ('nerotao.nrg', 'simple'),
+                    ('nerotao1.nrg', 'rich')])
+
+
+class Nero(ContainerCase):
+
+    def test_disc_at_once_new(self):
+        _, chosen, source = self.open('nero.nrg')
+        self.assertEqual((chosen.number, chosen.kind, chosen.offset, chosen.address),
+                         (1, 'MODE1/2048', 150 * BLOCK, 0))
+        self.check_source(source, ISO['plain'])       # must not run on into the chunks
+
+    def test_disc_at_once_old(self):
+        container, chosen, source = self.open('nero old.NRG')
+        self.assertEqual([(t.number, t.kind, t.is_data) for t in container.tracks],
+                         [(1, 'MODE2/2352', True), (2, 'AUDIO/2352', False)])
+        self.assertEqual(container.tracks[1].address, len(ISO['rr']) // BLOCK)
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
+        self.check_source(source, ISO['rr'])
+
+    def test_track_at_once_new(self):
+        _, chosen, source = self.open('nerotao.nrg')
+        self.assertEqual((chosen.kind, chosen.offset), ('MODE1/2048', 0))
+        self.check_source(source, ISO['plain'])
+
+    def test_track_at_once_old_with_subchannel(self):
+        _, chosen, source = self.open('nerotao1.nrg')
+        self.assertEqual((chosen.number, chosen.kind, chosen.address), (2, 'MODE1/2448', 170))
+        self.assertEqual(source.layout, '2448 bytes/sector, user data at +16')
+        self.check_source(source, ISO['rr'])
+
+    def test_claims(self):
+        self.assertEqual(containers.image_of(image('nero.nrg')), image('nero.nrg'))
+        self.assertEqual(containers.image_of(image('nero old.NRG')), image('nero old.NRG'))
+        self.assertIsNone(containers.image_of(image('junk.nrg')))
+        with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
+            open_image(image('junk.nrg'))
+
+
+# --------------------------------------------------------------------------
 # Filesystems, against the Volume contract
 # --------------------------------------------------------------------------
 

@@ -7,13 +7,15 @@ from .ccd import CloneCdFormat
 from .cue import CueSheetFormat
 from .gdi import GdiFormat
 from .mds import MdsFormat
+from .nrg import NeroFormat
 from .raw import RawImageFormat
 from .toc import CdrdaoFormat
 
 RAW = RawImageFormat()
 
 # Asked in this order; the first to claim a file gets it.
-FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), GdiFormat(), CdrdaoFormat(), RAW)
+FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), GdiFormat(), CdrdaoFormat(),
+           NeroFormat(), RAW)
 
 
 def identify(path):
