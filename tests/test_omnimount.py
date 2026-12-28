@@ -45,6 +45,7 @@ from omnimount.filesystems.highsierra import HighSierra            # noqa: E402
 from omnimount.fuse import FuseServer                              # noqa: E402
 from omnimount.filesystems.iso9660 import Iso9660                  # noqa: E402
 from omnimount.images import candidates, image_keys, open_image    # noqa: E402
+from omnimount.mountpoints import MountPoint                      # noqa: E402
 
 OMNIMOUNT = os.environ.get('OMNIMOUNT_BIN') or os.path.join(ROOT, 'omnimount')  # command under test
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
@@ -2496,6 +2497,22 @@ class Mounting(unittest.TestCase):
             os.makedirs(mountpoint)
         self.assertTrue(wait_until(lambda: not self.servers(image('cooked.cue'))))
         self.assertTrue(os.path.isdir(mountpoint))
+
+    def test_image_name_that_leaves_no_room_for_more(self):
+        name = 'ü' * 125 + 'x'                              # with .cue the 255 bytes a name can have
+        shutil.copy(image('mode1.cue'), image(name + '.cue'))
+        self.addCleanup(os.remove, image(name + '.cue'))
+        taken = os.path.join(T, 'discs', name)
+        write(os.path.join(taken, 'mine'))
+        self.addCleanup(shutil.rmtree, os.path.join(T, 'discs'), ignore_errors=True)
+        self.assertEqual(self.mount(image(name + '.cue')),
+                         os.path.join(T, 'discs', name + ' (2)'))
+        with mock.patch.dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs')):
+            for size, end in ((251, ' (2)'), (252, ''), (255, ''), (300, '')):
+                point = MountPoint.pick('/x/' + 'y' * size + '.iso', ' (track 99)' + end)
+                self.addCleanup(point.folder.remove)
+                self.assertTrue(os.path.basename(point.path).endswith('y (track 99)' + end))
+                self.assertLessEqual(len(os.path.basename(point.path)), 255)
 
     def test_mount_root_of_the_users_own_is_kept(self):
         discs = os.path.join(T, 'discs')

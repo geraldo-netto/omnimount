@@ -12,6 +12,7 @@ import time
 
 from .api import ImageError
 from .mounts import detach, mount_table, mounted_images, probe, probe_all
+from .names import cut
 
 MARK = 'user.omnimount'   # extended attribute on the folders made here
 LOCK_WITHIN = 10.0        # seconds to wait for another omnimount to finish
@@ -124,6 +125,12 @@ def _rmdir_quietly(path, tries=1):
             time.sleep(0.1)
 
 
+def _joined(name, end, longest):
+    """`name` with `end` after it, in at most `longest` bytes: an image's own
+    name may be as long as any, and leave no room for the end."""
+    return os.fsdecode(cut(os.fsencode(name), longest - len(os.fsencode(end)))) + end
+
+
 class _MadeHere:
     """A folder omnimount made.  It is known again by a descriptor kept open on
     it, not by its name: the folder may be gone by the time it is to be
@@ -169,10 +176,12 @@ class MountPoint:
             os.makedirs(root)
             _mark(root)                     # for whoever is the last to leave it
             root_made = _MadeHere(root)
-        base = (os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc') + suffix
+        name = os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc'
+        longest = os.pathconf(root, 'PC_NAME_MAX')
         taken = set(mountpoint for mountpoint, _, _, _ in mount_table())
         for n in range(1, 100):
-            path = os.path.join(root, base if n == 1 else '%s (%d)' % (base, n))
+            end = suffix if n == 1 else '%s (%d)' % (suffix, n)
+            path = os.path.join(root, _joined(name, end, longest))
             try:
                 os.mkdir(path)
             except FileExistsError:
