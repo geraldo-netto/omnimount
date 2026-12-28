@@ -46,11 +46,11 @@ def load_omnimount():
     if location not in sys.path:
         sys.path.insert(0, location)
     try:
-        from omnimount import containers, mounting
+        from omnimount import containers, mounts
     except Exception as e:                # never let a broken helper break the file manager
         print('nemo-omnimount: cannot load %s: %s' % (location, e), file=sys.stderr)
         return None
-    return containers, mounting
+    return containers, mounts
 
 
 OMNIMOUNT = load_omnimount()
@@ -60,12 +60,12 @@ def image_state(path):
     """(is it a disc image, where it is mounted or None) for a local file."""
     if OMNIMOUNT is None:
         return False, None
-    containers, mounting = OMNIMOUNT
+    containers, mounts = OMNIMOUNT
     try:
         key = containers.image_of(path)
         if key is None:
             return False, None
-        return True, mounting.mounted_images().get(key)
+        return True, mounts.mounted_images().get(key)
     except Exception:
         return False, None
 

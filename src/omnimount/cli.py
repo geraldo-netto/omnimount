@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-from . import mounting
+from . import mounting, mountpoints, mounts
 from .api import BLOCK, ImageError
 from .images import image_key, open_image, track_mounts
 
@@ -49,10 +49,10 @@ def open_folder(path):
 def cmd_mount(args):
     strays = mounting.inherited_descriptors()
     image = open_image(args.image, args.track)
-    lock = mounting.Lock()      # until it is mounted, so that no two pick the same place
+    lock = mountpoints.Lock()      # until it is mounted, so that no two pick the same place
     try:
-        stuck = mounting.sweep()
-        existing = mounting.mounted_images().get(image.name)
+        stuck = mountpoints.sweep()
+        existing = mounts.mounted_images().get(image.name)
         if existing:
             image.source.close()
             if existing in stuck:
@@ -69,7 +69,7 @@ def cmd_mount(args):
                 if os.listdir(mountpoint):
                     raise ImageError('mount point is not empty: %s' % args.mountpoint)
             else:
-                mountpoint, created_root = mounting.pick_mountpoint(
+                mountpoint, created_root = mountpoints.pick_mountpoint(
                     image.key, image.name[len(image.key):])
             unused = strays + lock.descriptors()
             if args.foreground:
@@ -96,19 +96,19 @@ def cmd_mount(args):
 
 def find_mount(target):
     """The mount point that `target`, an image or a mount point, stands for."""
-    mounts = mounting.mounted_images()
+    images = mounts.mounted_images()
     # A mount point is recognised by its name alone: looking at it would wait
     # for its server, and one that no longer answers is what -z is there for.
     folder, name = os.path.split(target.rstrip(os.sep))
     place = os.path.join(os.path.realpath(folder), name)
-    if place in mounts.values():
+    if place in images.values():
         return place
     key = image_key(target)
-    mountpoint = mounts.get(key)
-    if mountpoint is None and os.path.realpath(target) in mounts.values():
+    mountpoint = images.get(key)
+    if mountpoint is None and os.path.realpath(target) in images.values():
         mountpoint = os.path.realpath(target)
     if mountpoint is None:                  # only another track of it is mounted?
-        others = track_mounts(key, mounts)
+        others = track_mounts(key, images)
         if len(others) > 1:
             raise ImageError('several tracks of %s are mounted; name the mount point: %s'
                              % (target, ', '.join(others)))
@@ -119,9 +119,9 @@ def find_mount(target):
 
 
 def cmd_unmount(args):
-    mounting.unmount(find_mount(args.target), args.lazy)
-    with mounting.Lock():       # its guardian removes the mount point, if it is still there
-        mounting.sweep()
+    mounts.unmount(find_mount(args.target), args.lazy)
+    with mountpoints.Lock():       # its guardian removes the mount point, if it is still there
+        mountpoints.sweep()
     return 0
 
 
@@ -129,8 +129,8 @@ def cmd_list(args):
     # image, mount point and, only when something is wrong with it, what
     notes = {'dead': '\tdead: its server is gone, unmount it',
              'stuck': '\tnot answering'}
-    for name, mountpoint in mounting.mounted_images().items():
-        print('%s\t%s%s' % (name, mountpoint, notes.get(mounting.probe(mountpoint), '')))
+    for name, mountpoint in mounts.mounted_images().items():
+        print('%s\t%s%s' % (name, mountpoint, notes.get(mounts.probe(mountpoint), '')))
     return 0
 
 
@@ -149,7 +149,7 @@ def cmd_info(args):
     print('size:        %d blocks (%.1f MiB)'
           % (volume.block_count, volume.block_count * BLOCK / 2 ** 20))
     print('names from:  %s' % volume.naming)
-    print('mounted at:  %s' % (mounting.mounted_images().get(image.name) or '(not mounted)'))
+    print('mounted at:  %s' % (mounts.mounted_images().get(image.name) or '(not mounted)'))
     return 0
 
 
