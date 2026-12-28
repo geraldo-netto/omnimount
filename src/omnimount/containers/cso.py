@@ -60,7 +60,8 @@ class CsoSource(BoundedSource):
         self.shift = shift
         self.index = array('I')         # where each block is; a file manager never needs it
         wanted = ((size + block_size - 1) // block_size + 1) * self.index.itemsize
-        if wanted > os.fstat(fd).st_size:
+        self.file_size = os.fstat(fd).st_size
+        if wanted > self.file_size:
             raise OSError(errno.EIO, 'the index of the image is cut short')
         self.index.frombytes(os.pread(fd, wanted, HEADER.size))
         if sys.byteorder == 'big':
@@ -75,7 +76,9 @@ class CsoSource(BoundedSource):
         first, within = divmod(pos, each)
         last = (pos + size - 1) // each
         start = (index[first] & ~STORED) << shift
-        end = (index[last + 1] & ~STORED) << shift
+        # A damaged index can point anywhere; a block outside of the file is
+        # found missing below, and none is worth asking for that much memory.
+        end = min((index[last + 1] & ~STORED) << shift, self.file_size)
         if end < start:
             raise OSError(errno.EIO, 'the index of the image is damaged')
         packed = memoryview(os.pread(self.fd, end - start, start))

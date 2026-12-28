@@ -1146,6 +1146,17 @@ class Cso(ContainerCase):
         with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
             open_image(image('junk.cso'))
 
+    def test_index_that_points_far_outside_of_the_file(self):
+        data = bytearray(cso_bytes(ISO['plain'], shift=8))
+        struct.pack_into('<I', data, 24 + 4 * 17, 0x7fffffff)       # where block 17 starts
+        write(image('far.cso'), bytes(data))
+        _, _, source = self.open('far.cso')
+        self.assertEqual(source.read(0, 16 * BLOCK), ISO['plain'][:16 * BLOCK])
+        for block in (16, 17):
+            with self.assertRaisesRegex(OSError, 'missing|damaged'):
+                source.read(block * BLOCK, BLOCK)
+        source.close()
+
     def test_what_cannot_be_read_is_said(self):
         with self.assertRaisesRegex(ImageError, 'version 2 CSO image; only version 1'):
             open_image(image('two.cso'))
