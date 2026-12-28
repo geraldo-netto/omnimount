@@ -44,10 +44,10 @@ import zlib
 from array import array
 from collections import OrderedDict
 
-from ..api import BLOCK, BlockSource, Container, ContainerFormat, ImageError, Track
+from ..api import BLOCK, Container, ContainerFormat, ImageError, Track
 from .chdcodecs import Bits, Damaged, code_table, read_symbol, unpack_flac, unpack_huffman
 from .gdi import HighDensityArea
-from .sectors import open_readonly, user_data_offset
+from .sectors import BoundedSource, open_readonly, user_data_offset
 
 try:
     from compression import zstd            # Python 3.14
@@ -445,13 +445,13 @@ class ChdTrack(Track):
     )
 
 
-class ChdSource(BlockSource):
+class ChdSource(BoundedSource):
     """The user data of one track, picked out of the hunks."""
 
     def __init__(self, chd, track, data_offset):
         self.chd = chd
         self.first = track.first
-        self.blocks = track.blocks
+        self.length = track.blocks * BLOCK
         self.sector_size = track.sector_size
         self.data_offset = data_offset
         self.per_hunk = chd.per_hunk
@@ -462,14 +462,7 @@ class ChdSource(BlockSource):
         return ('%d bytes/sector, user data at +%d, in hunks of %d sectors'
                 % (self.sector_size, self.data_offset, self.per_hunk))
 
-    def read(self, pos, size):
-        if size <= 0:
-            return b''
-        if pos < 0:
-            raise OSError(errno.EINVAL, 'position before the start of the track')
-        size = min(size, self.blocks * BLOCK - pos)
-        if size <= 0:
-            return b''
+    def _read(self, pos, size):
         block, within = divmod(pos, BLOCK)
         unit = self.first + block
         end = unit + (within + size + BLOCK - 1) // BLOCK

@@ -25,8 +25,8 @@ import sys
 import zlib
 from array import array
 
-from ..api import BlockSource, Container, ContainerFormat, ImageError, Track
-from .sectors import open_readonly
+from ..api import Container, ContainerFormat, ImageError, Track
+from .sectors import BoundedSource, open_readonly
 
 MAGIC = b'CISO'
 HEADER = struct.Struct('<4sIQIBB2x')
@@ -50,12 +50,12 @@ def _header(fd, path):
     return size, block_size, shift
 
 
-class CsoSource(BlockSource):
+class CsoSource(BoundedSource):
     """Reads the blocks of a CSO image, inflating them as they are asked for."""
 
     def __init__(self, fd, size, block_size, shift):
         self.fd = fd
-        self.size = size
+        self.length = size
         self.block_size = block_size
         self.shift = shift
         self.index = array('I')         # where each block is; a file manager never needs it
@@ -70,14 +70,7 @@ class CsoSource(BlockSource):
     def layout(self):
         return 'deflated blocks of %d bytes' % self.block_size
 
-    def read(self, pos, size):
-        if size <= 0:
-            return b''
-        if pos < 0:
-            raise OSError(errno.EINVAL, 'position before the start of the image')
-        size = min(size, self.size - pos)
-        if size <= 0:
-            return b''
+    def _read(self, pos, size):
         index, shift, each = self.index, self.shift, self.block_size
         first, within = divmod(pos, each)
         last = (pos + size - 1) // each
@@ -92,7 +85,7 @@ class CsoSource(BlockSource):
             upto = ((index[n + 1] & ~STORED) << shift) - start
             if not 0 <= at <= upto <= len(packed):
                 raise OSError(errno.EIO, 'block %d of the image is missing' % n)
-            expected = min(each, self.size - n * each)
+            expected = min(each, self.length - n * each)
             if index[n] & STORED:
                 block = packed[at:at + expected]
             else:

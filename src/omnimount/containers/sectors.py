@@ -9,6 +9,7 @@ they differ only in how they find out the sector size and where a track starts.
 
 import errno
 import os
+from abc import abstractmethod
 
 from ..api import BLOCK, BlockSource, Container, ImageError, Track
 
@@ -77,7 +78,28 @@ def detect_layout(fd, offset=0):
     return None
 
 
-class SectorFileSource(BlockSource):
+class BoundedSource(BlockSource):
+    """A BlockSource that only ever has to read what is inside of it."""
+
+    length = None           # in bytes; None: until there is nothing more to be read
+
+    def read(self, pos, size):
+        if size <= 0:
+            return b''
+        if pos < 0:
+            raise OSError(errno.EINVAL, 'position before the start of the track')
+        if self.length is not None:
+            size = min(size, self.length - pos)
+            if size <= 0:
+                return b''
+        return self._read(pos, size)
+
+    @abstractmethod
+    def _read(self, pos, size):
+        """Like read(), for at least one byte, all of them within `length`."""
+
+
+class SectorFileSource(BoundedSource):
     """Reads the user data out of fixed-size sectors starting at `offset` in a file.
 
     `blocks` is the length of the track when more data follows it in the file;
@@ -89,21 +111,13 @@ class SectorFileSource(BlockSource):
         self.offset = offset
         self.sector_size = sector_size
         self.data_offset = data_offset
-        self.blocks = blocks
+        self.length = None if blocks is None else blocks * BLOCK
 
     @property
     def layout(self):
         return '%d bytes/sector, user data at +%d' % (self.sector_size, self.data_offset)
 
-    def read(self, pos, size):
-        if size <= 0:
-            return b''
-        if pos < 0:
-            raise OSError(errno.EINVAL, 'position before the start of the track')
-        if self.blocks is not None:
-            size = min(size, self.blocks * BLOCK - pos)
-            if size <= 0:
-                return b''
+    def _read(self, pos, size):
         if self.data_offset == 0 and self.sector_size == BLOCK:
             return os.pread(self.fd, size, self.offset + pos)
         index, within = divmod(pos, BLOCK)
@@ -122,7 +136,7 @@ class SectorFileSource(BlockSource):
             self.fd = None
 
 
-class SpanSource(BlockSource):
+class SpanSource(BoundedSource):
     """Several sources laid end to end, each starting at a given block.
 
     For a filesystem that spreads over more than one track.  Where no part has
@@ -138,11 +152,7 @@ class SpanSource(BlockSource):
     def layout(self):
         return '%s, in %d tracks' % (self.parts[0][1].layout, len(self.parts))
 
-    def read(self, pos, size):
-        if size <= 0:
-            return b''
-        if pos < 0:
-            raise OSError(errno.EINVAL, 'position before the start of the track')
+    def _read(self, pos, size):
         out, end = [], pos + size
         for i, (first, source) in enumerate(self.parts):
             start = first * BLOCK
