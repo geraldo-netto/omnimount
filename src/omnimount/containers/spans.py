@@ -15,13 +15,15 @@ class SpanSource(BoundedSource):
     they do at the end of an image; what lies after it is read by its position.
     """
 
-    def __init__(self, parts):
-        """`parts` is a list of (first block, BlockSource)."""
+    def __init__(self, parts, called='tracks'):
+        """`parts` is a list of (first block, BlockSource), `called` what they
+        are, for people."""
+        self.called = called
         self.parts = sorted(parts, key=lambda part: part[0])
 
     @property
     def layout(self):
-        return '%s, in %d tracks' % (self.parts[0][1].layout, len(self.parts))
+        return '%s, in %d %s' % (self.parts[0][1].layout, len(self.parts), self.called)
 
     def _read(self, pos, size):
         out, end = [], pos + size
@@ -44,7 +46,7 @@ class SpanSource(BoundedSource):
             source.close()
 
 
-def open_span(parts):
+def open_span(parts, called='tracks'):
     """The SpanSource of `parts`, a list of (first block, function that opens
     what lies there).  When one of them fails, those opened are closed again."""
     opened = []
@@ -55,4 +57,4 @@ def open_span(parts):
         for _, source in opened:
             source.close()
         raise
-    return SpanSource(opened)
+    return SpanSource(opened, called)

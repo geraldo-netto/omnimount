@@ -15,19 +15,56 @@ Layout as read by libmirage (all numbers little-endian):
                              of files at 48, offset of the footer at 52
     extra block, 8 bytes     pregap, length in sectors
     footer, 16 bytes         offset of the file name, whether it is UTF-16
+
+A track may go on in further files, usually .md1, .md2 and so on, with a footer
+for each of them; the split is between two sectors.
 """
 
 import os
 import struct
+from functools import partial
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file
-from .sectors import SectorTrack, user_data_offset
+from .sectors import SectorContainer, SectorTrack, user_data_offset
+from .spans import open_span
 
 SIGNATURE = b'MEDIA DESCRIPTOR'
 KINDS = {1: 'AUDIO', 2: 'MODE1', 4: 'MODE2 FORM1', 5: 'MODE2 FORM2'}   # others: MODE2
 DVD = 0x10              # set in the kind of disc: 0x10 DVD-ROM, 0x12 DVD-R; CDs are 0 to 2
 SUBCHANNEL = 8          # value of the subchannel field: 96 bytes follow each sector
+
+
+class MdsTrack(SectorTrack):
+    """A track that may be cut into several files."""
+
+    FIELDS = SectorTrack.FIELDS + (
+        'more_files',     # tuple of str: where it goes on after `file`, each time from the start
+    )
+
+    @property
+    def files(self):
+        return (self.file,) + self.more_files
+
+
+class MdsImage(SectorContainer):
+
+    def open_track(self, track):
+        if not track.more_files or track.data_offset is None:
+            return super().open_track(track)
+        parts, first, offset, left = [], 0, track.offset, track.blocks
+        for name in track.files:
+            try:
+                there = max(0, os.path.getsize(name) - offset) // track.sector_size
+            except OSError as e:
+                raise ImageError('cannot open %s: %s' % (name, e.strerror))
+            blocks = there if left is None else min(there, left)
+            parts.append((first, partial(super().open_track, SectorTrack(**dict(
+                ((field, getattr(track, field)) for field in SectorTrack.FIELDS),
+                file=name, offset=offset, blocks=blocks)))))
+            first, offset = first + blocks, 0
+            left = None if left is None else left - blocks
+        return open_span(parts, 'files')
 
 
 class MdsFormat(IndexFormat):
@@ -43,6 +80,9 @@ class MdsFormat(IndexFormat):
                 return f.read(16) == SIGNATURE
         except OSError:
             return False
+
+    def open(self, path):
+        return MdsImage(path, self.parse(path))
 
     def parse(self, path):
         try:
@@ -80,11 +120,12 @@ class MdsFormat(IndexFormat):
                 kind = KINDS.get(mode & 7, 'MODE2')     # 0xA9 audio, 0xAA mode 1 ...
                 main_size = sector_size - (96 if subchannel == SUBCHANNEL else 0)
                 data_offset = user_data_offset(kind, main_size)
-                tracks.append(SectorTrack(
+                names = [self._data_file(path, index, footer + 16 * i) for i in range(files)]
+                tracks.append(MdsTrack(
                     number=point,
                     kind='%s/%d' % (kind, sector_size),
                     is_data=data_offset is not None,
-                    file=self._data_file(path, index, footer) if files else path,
+                    file=names[0] if names else path, more_files=tuple(names[1:]),
                     address=start_sector, sector_size=sector_size,
                     data_offset=data_offset,
                     offset=start_offset, blocks=length))

@@ -601,15 +601,16 @@ class CloneCD(ContainerCase):
 # Alcohol 120%
 # --------------------------------------------------------------------------
 
-def mds_bytes(tracks, name='*.mdf', wide=False, medium=0):
+def mds_bytes(tracks, name='*.mdf', wide=False, medium=0, more=()):
     """An .mds index for one session.  A track is a dict with point, mode,
     subchannel, sector_size, start_sector, start_offset and length (None: no
-    extra block; on a DVD the length stands where the block would be named)."""
+    extra block; on a DVD the length stands where the block would be named).
+    `more` are the files after the first when it is split."""
     blocks = [dict(point=p, mode=0, subchannel=0, sector_size=0, start_sector=0,
                    start_offset=0, length=None) for p in (0xa0, 0xa1, 0xa2)] + tracks
     extra_at = 88 + 24 + 80 * len(blocks)
     footer_at = extra_at + 8 * len(blocks)
-    name_at = footer_at + 16
+    name_at = footer_at + 16 * (1 + len(more))
     out = bytearray(struct.pack('<16s2BHH58xII', b'MEDIA DESCRIPTOR', 1, 5, medium, 1, 88, 0))
     assert len(out) == 88
     out += struct.pack('<iiHBBHHII', -150, 0, 1, len(blocks), 3, 1, len(tracks), 0, 112)
@@ -620,12 +621,14 @@ def mds_bytes(tracks, name='*.mdf', wide=False, medium=0):
             extra = t['length'] or 0
         out += struct.pack('<5B7xIH18xIQII24x', t['mode'], t['subchannel'], 0x14, 0, t['point'],
                            extra, t['sector_size'], t['start_sector'], t['start_offset'],
-                           1 if is_track else 0, footer_at if is_track else 0)
+                           1 + len(more) if is_track else 0, footer_at if is_track else 0)
     for t in blocks:
         out += struct.pack('<II', 0, t['length'] or 0)
-    out += struct.pack('<IIII', name_at, 1 if wide else 0, 0, 0)
-    out += name.encode('utf-16-le') + b'\0\0' if wide else name.encode() + b'\0'
-    return bytes(out)
+    names = b''
+    for name in (name,) + tuple(more):
+        out += struct.pack('<IIII', name_at + len(names), 1 if wide else 0, 0, 0)
+        names += name.encode('utf-16-le') + b'\0\0' if wide else name.encode() + b'\0'
+    return bytes(out) + names
 
 
 @fixtures
@@ -688,6 +691,35 @@ class Alcohol(ContainerCase):
                 start_offset=0, length=2295104)], name='alcohol dvd.mdf', medium=medium))
             _, _, source = self.open('dvdlength.mds')
             self.check_source(source, ISO['plain'])
+
+    def test_image_split_into_several_files(self):
+        def split(name, data, stride, medium, length, **track):
+            step = len(data) // stride // 3 * stride
+            pieces = (data[:step], data[step:2 * step], data[2 * step:])
+            names = [name + ending for ending in ('.mdf', '.md1', '.md2')]
+            for each, piece in zip(names, pieces):
+                write(image(each), piece)
+            write(image(name + '.mds'), mds_bytes([dict(
+                point=1, subchannel=0, sector_size=stride, start_sector=0, start_offset=0,
+                length=length, **track)], name=names[0], more=names[1:], medium=medium))
+
+        split('splitdvd', ISO['rr'], 2048, 0x10, 5000, mode=0xaa)
+        blocks = len(ISO['rr']) // BLOCK
+        split('splitcd', raw_sectors(ISO['rr'], 2) + bytes(2352 * 9), 2352, 0, blocks, mode=0xab)
+        for name in ('splitdvd', 'splitcd'):
+            for ending in ('.mdf', '.md1', '.md2', '.mds'):
+                self.assertEqual(image_key(image(name + ending)), image(name + '.mds'))
+            _, _, source = self.open(name + '.mds')
+            self.assertIn(', in 3 files', source.layout)
+            self.check_source(source, ISO['rr'])
+            opened = open_image(image(name + '.mds'))
+            self.assertEqual(describe_volume(opened.volume), describe_dir(os.path.join(T, 'rich')))
+            opened.source.close()
+        os.remove(image('splitdvd.md2'))
+        before = os.listdir('/proc/self/fd')
+        with self.assertRaisesRegex(ImageError, 'cannot open .*splitdvd.md2'):
+            open_image(image('splitdvd.mds'))
+        self.assertEqual(os.listdir('/proc/self/fd'), before)
 
     def test_damaged_index(self):
         with self.assertRaisesRegex(ImageError, 'damaged'):

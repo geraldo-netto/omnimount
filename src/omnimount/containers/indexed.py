@@ -167,8 +167,8 @@ class IndexFormat(ContainerFormat):
 
     def _names(self, index, path):
         try:
-            return any(os.path.samefile(t.file, path) for t in self.parse(index)
-                       if os.path.exists(t.file))
+            return any(os.path.samefile(name, path) for t in self.parse(index)
+                       for name in t.files if os.path.exists(name))
         except Exception:       # a broken index names nothing, and claim() must not raise
             return False
 

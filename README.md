@@ -15,7 +15,7 @@ through FUSE instead. The image is never modified and no root access is needed.
 | --- | --- |
 | Cue sheet | `.cue` with its `.bin` files |
 | CloneCD | `.ccd` with `.img` |
-| Alcohol 120% | `.mds` with `.mdf` |
+| Alcohol 120% | `.mds` with `.mdf`, also when split into `.mdf`, `.md1` ... |
 | Dreamcast GD-ROM | `.gdi` with its track files, or a Redump `.cue` with its `.bin` files |
 | cdrdao | `.toc` with its data file |
 | Nero | `.nrg` |
