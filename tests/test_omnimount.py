@@ -2342,6 +2342,12 @@ def run(*args, **kw):
     return subprocess.run([OMNIMOUNT, *args], capture_output=True, **kw)
 
 
+def listed(**kw):
+    """What "omnimount list" says, but for what is mounted besides the tests."""
+    return ''.join(line for line in run('list', **kw).stdout.splitlines(True)
+                   if '\t' + T + os.sep in line)
+
+
 def mounted(path):
     with open('/proc/self/mountinfo') as f:
         return any(line.split(' ')[4] == path for line in f)
@@ -2371,10 +2377,8 @@ def wait_until(condition, seconds=5):
 class Mounting(unittest.TestCase):
 
     def tearDown(self):
-        for line in run('list').stdout.splitlines():
-            mountpoint = line.split('\t')[1]
-            if mountpoint.startswith(T + os.sep):       # the others are the user's own
-                subprocess.run(['fusermount3', '-u', '-z', mountpoint])
+        for line in listed().splitlines():
+            subprocess.run(['fusermount3', '-u', '-z', line.split('\t')[1]])
 
     def mount(self, *args):
         result = run('mount', *args)
@@ -2385,13 +2389,13 @@ class Mounting(unittest.TestCase):
         mountpoint = self.mount(image('mode1.cue'))
         self.assertEqual(mountpoint, os.path.join(T, 'discs', 'mode1'))
         self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, 'rich')))
-        self.assertEqual(run('list').stdout, '%s\t%s\n' % (image('mode1.cue'), mountpoint))
+        self.assertEqual(listed(), '%s\t%s\n' % (image('mode1.cue'), mountpoint))
         self.assertIn('mounted at:  ' + mountpoint, run('info', image('mode1.cue')).stdout)
         self.assertIn('filesystem:  ISO 9660\n', run('info', image('mode1.cue')).stdout)
         self.assertIn('filesystem:  High Sierra\n', run('info', image('hs.iso')).stdout)
 
         self.assertEqual(self.mount(image('mode1.bin')), mountpoint)   # already mounted
-        self.assertEqual(len(run('list').stdout.splitlines()), 1)
+        self.assertEqual(len(listed().splitlines()), 1)
 
         with self.assertRaises(OSError):
             open(os.path.join(mountpoint, 'empty'), 'wb')
@@ -2488,9 +2492,9 @@ class Mounting(unittest.TestCase):
         mountpoint = self.mount(image('mode1.cue'))
         self.assertTrue(os.listdir(mountpoint) and os.stat(mountpoint))
         self.kill(image('mode1.cue'))                     # this time with nobody to tidy up
-        self.assertIn('\tdead: ', run('list').stdout)
+        self.assertIn('\tdead: ', listed())
         self.assertEqual(self.mount(image('mode1.cue')), mountpoint)
-        self.assertEqual(run('list').stdout, '%s\t%s\n' % (image('mode1.cue'), mountpoint))
+        self.assertEqual(listed(), '%s\t%s\n' % (image('mode1.cue'), mountpoint))
         self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, 'rich')))
 
     def test_remount_outlives_a_server_that_was_detached_with_files_open(self):
@@ -2516,13 +2520,13 @@ class Mounting(unittest.TestCase):
         discs = os.path.join(T, 'discs')
         dead = self.mount(image('mode1.cue'))
         self.kill(image('mode1.cue'))
-        self.assertEqual(run('list').stdout.split('\t')[1:],    # nobody is left to tidy up
+        self.assertEqual(listed().split('\t')[1:],    # nobody is left to tidy up
                          [dead, 'dead: its server is gone, unmount it\n'])
         with self.assertRaises(OSError):
             os.listdir(dead)
 
         alive = self.mount(image('cooked.cue'))                 # the next mount does it
-        self.assertEqual(run('list').stdout, '%s\t%s\n' % (image('cooked.cue'), alive))
+        self.assertEqual(listed(), '%s\t%s\n' % (image('cooked.cue'), alive))
         self.assertEqual(os.listdir(discs), ['cooked'])
 
         self.kill(image('cooked.cue'))                          # and so does unmounting
@@ -2602,7 +2606,7 @@ class Mounting(unittest.TestCase):
             again = run('mount', image('mode1.cue'), timeout=30)
             self.assertEqual(again.returncode, 1)
             self.assertIn('does not answer', again.stderr)
-            self.assertTrue(run('list', timeout=30).stdout.endswith('\tnot answering\n'))
+            self.assertTrue(listed(timeout=30).endswith('\tnot answering\n'))
             other = run('mount', image('cooked.cue'), timeout=30)
             self.assertEqual(other.stdout, os.path.join(T, 'discs', 'cooked') + '\n', other.stderr)
         finally:
@@ -2619,7 +2623,7 @@ class Mounting(unittest.TestCase):
             os.kill(server, signal.SIGSTOP)
         try:
             began = time.time()
-            self.assertEqual(run('list', timeout=30).stdout.count('\tnot answering\n'), 4)
+            self.assertEqual(listed(timeout=30).count('\tnot answering\n'), 4)
             self.assertLess(time.time() - began, 6)             # one after the other: 8
         finally:
             for server in servers:
@@ -2631,7 +2635,7 @@ class Mounting(unittest.TestCase):
         server = max(self.servers(image('mode1.cue')))
         os.kill(server, signal.SIGSTOP)
         try:
-            self.assertTrue(run('list', timeout=30).stdout.endswith('\tnot answering\n'))
+            self.assertTrue(listed(timeout=30).endswith('\tnot answering\n'))
             self.assertIn('does not answer', run('mount', image('mode1.cue'), timeout=30).stderr)
         finally:
             os.kill(server, signal.SIGCONT)
@@ -2661,7 +2665,7 @@ class Mounting(unittest.TestCase):
                                   stdout=subprocess.PIPE, text=True) for _ in range(5)]
         self.assertEqual({p.communicate()[0] for p in procs},
                          {os.path.join(T, 'discs', 'cooked') + '\n'})
-        self.assertEqual(len(run('list').stdout.splitlines()), 1)
+        self.assertEqual(len(listed().splitlines()), 1)
 
     def test_tracks_of_one_image_mount_side_by_side(self):
         write(image('twodata.cue'),
@@ -2677,7 +2681,7 @@ class Mounting(unittest.TestCase):
         self.assertIn('mounted at:  ' + second, run('info', '-t', '2', image('twodata.cue')).stdout)
         for left in (second, None):            # by image: the usual track, then what is left
             self.assertEqual(run('unmount', image('twodata.cue')).returncode, 0)
-            self.assertEqual([line.split('\t')[1] for line in run('list').stdout.splitlines()],
+            self.assertEqual([line.split('\t')[1] for line in listed().splitlines()],
                              [left] if left else [])
 
     def test_disc_with_two_indexes_is_one_image(self):
@@ -2697,9 +2701,9 @@ class Mounting(unittest.TestCase):
                 if EXTENSION:
                     self.assertEqual(EXTENSION.image_state(name), (True, mountpoint))
             self.assertIn('not mounted', run('info', image('both/Disc 2.cue')).stdout)
-            self.assertEqual(len(run('list').stdout.splitlines()), 1)
+            self.assertEqual(len(listed().splitlines()), 1)
             self.assertEqual(run('unmount', names[names.index(first) - 1]).returncode, 0)
-            self.assertEqual(run('list').stdout, '')
+            self.assertEqual(listed(), '')
 
     def test_given_mount_point_must_be_empty_and_stays_the_only_one(self):
         full, mountpoint = os.path.join(T, 'full'), os.path.join(T, 'mnt2')
@@ -2790,7 +2794,7 @@ class Mounting(unittest.TestCase):
                                   PATH=broken + os.pathsep + os.environ['PATH'])
         proc.terminate()
         self.assertEqual(proc.wait(10), 0)
-        self.assertIn('\tdead: ', run('list').stdout)           # the next omnimount clears it
+        self.assertIn('\tdead: ', listed())                    # the next omnimount clears it
         self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
 
     def test_failures_are_reported(self):
