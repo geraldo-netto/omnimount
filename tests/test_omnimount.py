@@ -601,21 +601,23 @@ class CloneCD(ContainerCase):
 # Alcohol 120%
 # --------------------------------------------------------------------------
 
-def mds_bytes(tracks, name='*.mdf', wide=False):
+def mds_bytes(tracks, name='*.mdf', wide=False, medium=0):
     """An .mds index for one session.  A track is a dict with point, mode,
     subchannel, sector_size, start_sector, start_offset and length (None: no
-    extra block, as on DVDs)."""
+    extra block; on a DVD the length stands where the block would be named)."""
     blocks = [dict(point=p, mode=0, subchannel=0, sector_size=0, start_sector=0,
                    start_offset=0, length=None) for p in (0xa0, 0xa1, 0xa2)] + tracks
     extra_at = 88 + 24 + 80 * len(blocks)
     footer_at = extra_at + 8 * len(blocks)
     name_at = footer_at + 16
-    out = bytearray(struct.pack('<16s2BHH58xII', b'MEDIA DESCRIPTOR', 1, 5, 0, 1, 88, 0))
+    out = bytearray(struct.pack('<16s2BHH58xII', b'MEDIA DESCRIPTOR', 1, 5, medium, 1, 88, 0))
     assert len(out) == 88
     out += struct.pack('<iiHBBHHII', -150, 0, 1, len(blocks), 3, 1, len(tracks), 0, 112)
     for i, t in enumerate(blocks):
         is_track = t['point'] < 99
         extra = extra_at + 8 * i if t['length'] is not None else 0
+        if medium >= 0x10:
+            extra = t['length'] or 0
         out += struct.pack('<5B7xIH18xIQII24x', t['mode'], t['subchannel'], 0x14, 0, t['point'],
                            extra, t['sector_size'], t['start_sector'], t['start_offset'],
                            1 if is_track else 0, footer_at if is_track else 0)
@@ -678,6 +680,14 @@ class Alcohol(ContainerCase):
         self.assertEqual(containers.image_of(image('alcohol.mds')), image('alcohol.mds'))
         write(image('other.mds'), b'not an index at all')
         self.assertIsNone(containers.image_of(image('other.mds')))
+
+    def test_dvd_that_states_its_length(self):
+        for medium in (0x10, 0x12):
+            write(image('dvdlength.mds'), mds_bytes([dict(
+                point=1, mode=0xaa, subchannel=0, sector_size=2048, start_sector=0,
+                start_offset=0, length=2295104)], name='alcohol dvd.mdf', medium=medium))
+            _, _, source = self.open('dvdlength.mds')
+            self.check_source(source, ISO['plain'])
 
     def test_damaged_index(self):
         with self.assertRaisesRegex(ImageError, 'damaged'):

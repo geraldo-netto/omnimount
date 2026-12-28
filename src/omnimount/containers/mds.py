@@ -5,11 +5,12 @@
 
 Layout as read by libmirage (all numbers little-endian):
 
-    header, 88 bytes         "MEDIA DESCRIPTOR", ..., number of sessions at 20,
-                             offset of the session blocks at 80
+    header, 88 bytes         "MEDIA DESCRIPTOR", ..., kind of disc at 18, number
+                             of sessions at 20, offset of the session blocks at 80
     session block, 24 bytes  ..., number of track blocks at 10, their offset at 20
     track block, 80 bytes    mode at 0, subchannel at 1, point at 4, offset of the
-                             extra block at 12, sector size at 16, start sector
+                             extra block at 12 (for a DVD there is none, and this
+                             is the length), sector size at 16, start sector
                              at 36, start offset in the data file at 40, number
                              of files at 48, offset of the footer at 52
     extra block, 8 bytes     pregap, length in sectors
@@ -25,6 +26,7 @@ from .sectors import SectorTrack, user_data_offset
 
 SIGNATURE = b'MEDIA DESCRIPTOR'
 KINDS = {1: 'AUDIO', 2: 'MODE1', 4: 'MODE2 FORM1', 5: 'MODE2 FORM2'}   # others: MODE2
+DVD = 0x10              # set in the kind of disc: 0x10 DVD-ROM, 0x12 DVD-R; CDs are 0 to 2
 SUBCHANNEL = 8          # value of the subchannel field: 96 bytes follow each sector
 
 
@@ -59,7 +61,7 @@ class MdsFormat(IndexFormat):
         return tracks
 
     def _tracks(self, path, index):
-        sessions, = struct.unpack_from('<H', index, 20)
+        medium, sessions = struct.unpack_from('<HH', index, 18)
         session_blocks, = struct.unpack_from('<I', index, 80)
         tracks = []
         for s in range(sessions):
@@ -72,7 +74,9 @@ class MdsFormat(IndexFormat):
                 extra, sector_size = struct.unpack_from('<IH', index, at + 12)
                 start_sector, start_offset, files, footer = \
                     struct.unpack_from('<IQII', index, at + 36)
-                length = struct.unpack_from('<I', index, extra + 4)[0] if extra else None
+                # The one track of a DVD is all there is: up to the end of the file.
+                length = None if medium & DVD or not extra else \
+                    struct.unpack_from('<I', index, extra + 4)[0]
                 kind = KINDS.get(mode & 7, 'MODE2')     # 0xA9 audio, 0xAA mode 1 ...
                 main_size = sector_size - (96 if subchannel == SUBCHANNEL else 0)
                 data_offset = user_data_offset(kind, main_size)
