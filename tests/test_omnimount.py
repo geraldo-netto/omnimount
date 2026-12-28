@@ -2069,6 +2069,18 @@ class Mounting(unittest.TestCase):
                               output('info', image(name), **env))
                 self.assertEqual(output('unmount', image(name), **env), b'')
 
+    def test_name_with_a_carriage_return(self):
+        path = image('carriage\rreturn.cue')
+        shutil.copy(image('cooked.cue'), path)
+        place = os.path.join(T, 'discs', 'carriage\rreturn')
+        self.assertEqual(run('mount', path, text=False).stdout, os.fsencode(place) + b'\n')
+        try:
+            self.assertEqual(run('list', text=False).stdout,
+                             os.fsencode(path) + b'\t' + os.fsencode(place) + b'\n')
+            self.assertEqual(run('unmount', path).returncode, 0)
+        finally:
+            subprocess.run(['fusermount3', '-u', '-z', place], stderr=subprocess.DEVNULL)
+
     def test_characters_the_terminal_does_not_have(self):
         shutil.copy(image('cooked.cue'), image('\u65e5\xe9.cue'))
         result = run('info', image('\u65e5\xe9.cue'), text=False,

@@ -44,7 +44,9 @@ def _unescape(field):
 def _mounts():
     """Yield (mount point, filesystem type, source, options) of every mount."""
     try:
-        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as f:
+        # Only a line feed ends a line: a carriage return may be part of a name.
+        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape',
+                  newline='\n') as f:
             for line in f:
                 left, _, right = line.rstrip('\n').partition(' - ')
                 fields, tail = left.split(' '), right.split(' ')
