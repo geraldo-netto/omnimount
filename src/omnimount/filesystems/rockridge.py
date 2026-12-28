@@ -6,6 +6,8 @@ part of a directory record that ISO 9660 leaves to the system (SUSP)."""
 
 from .fields import long_time, short_time, u32
 
+MAX_TARGET = 4095       # bytes the kernel takes as what a symbolic link points to
+
 
 def detect(rec, blocks):
     """How many bytes to skip in the system-use area of every record, or None when
@@ -98,4 +100,6 @@ def describe(su, skip, blocks, info):
     if name:
         info['name'] = name
     if link:
-        info['target'] = b'/' if link == [b''] else b'/'.join(link)
+        target = (b'/' if link == [b''] else b'/'.join(link)).replace(b'\0', b'')
+        if 0 < len(target) <= MAX_TARGET:
+            info['target'] = target

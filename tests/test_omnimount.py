@@ -2052,6 +2052,19 @@ class Iso9660Volumes(unittest.TestCase):
                 for at in range(0, len(text), 250))
             self.assertEqual(self.rock_ridge_file(entries).name, expected)
 
+    def test_link_target_the_kernel_would_not_take(self):
+        mode = struct.pack('<2sBB4sI24x', b'PX', 36, 1, struct.pack('<I', 0o120777), 0)
+        for text, expected in (
+                (b'a' * 4095, b'a' * 4095), (b'a' * 4096, None), (b'a' * 50000, None),
+                (b'a\0b', b'ab'), (b'\0', None)):
+            pieces = [text[at:at + 200] for at in range(0, len(text), 200)] or [b'']
+            entries = mode + b''.join(
+                struct.pack('<2s5B', b'SL', 7 + len(piece), 1, 0, piece is not pieces[-1],
+                            len(piece)) + piece for piece in pieces)
+            node = self.rock_ridge_file(entries)
+            self.assertEqual((stat.S_ISLNK(node.mode), node.target),
+                             (expected is not None, expected))
+
     def test_interleaved_file_is_an_error(self):
         data = bytearray(ISO['plain'])
         record = data.index(b'\nDATA.BIN;1') - 32
