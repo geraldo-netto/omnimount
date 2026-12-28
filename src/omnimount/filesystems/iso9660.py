@@ -33,6 +33,49 @@ class IsoNode(Node):
         self.listing = ()      # the same nodes, in directory order
 
 
+def _records(blocks):
+    """Yield the records in the contents of a directory, a list of its extents,
+    without those of the directory itself and the one it is in."""
+    for data in blocks:
+        p = 0
+        while p < len(data):
+            ln = data[p]
+            if ln == 0:                          # records never span blocks
+                p = (p // BLOCK + 1) * BLOCK
+                continue
+            if ln < 34 or p + ln > len(data):
+                break
+            rec = data[p:p + ln]
+            p += ln
+            if bytes(rec[33:33 + rec[32]]) not in (b'\x00', b'\x01'):
+                yield rec
+
+
+def _unused(name, children, repeats):
+    """`name`, or with a number when it is among `children`.  Carrying on from
+    the last number given out, which `repeats` keeps, a directory full of one
+    name does not take a search for each of them."""
+    if name not in children:
+        return name
+    n, plain = repeats.get(name, 1), name
+    while name in children:
+        n += 1
+        name = plain + b'~%d' % n
+    repeats[plain] = n
+    return name
+
+
+def _mode(mode, is_dir, has_target):
+    """The st_mode of a file: what Rock Ridge says, if anything, without write
+    permission, and as far as the directory record does not contradict it."""
+    if mode is None or stat.S_IFMT(mode) not in FILE_TYPES or \
+            (is_dir and not stat.S_ISDIR(mode)) or (stat.S_ISLNK(mode) and not has_target):
+        return stat.S_IFDIR | 0o555 if is_dir else stat.S_IFREG | 0o444
+    if stat.S_ISDIR(mode):
+        return stat.S_IFDIR | 0o555
+    return stat.S_IFMT(mode) | (mode & 0o555) | 0o444
+
+
 class IsoVolume(Volume):
     """An ISO 9660 volume whose block number `base` is block 0 of the source.
 
@@ -184,122 +227,106 @@ class IsoVolume(Volume):
         (read here when not given).  Call with the lock held."""
         if blocks is None:
             blocks = self._read_directory(node)
-        ancestors = set()
-        up = node
-        while True:
-            ancestors.update(lba for lba, _ in up.extents)
-            if up.ino == ROOT_INO:
-                break
-            up = self._nodes[up.parent]
-
+        ancestors = self._extents_above(node)
         children, listing = {}, []
         repeats = {}             # name that came more than once -> last number given out
         pending = None           # file whose extents continue in the next record
-        for data in blocks:
-            p = 0
-            while p < len(data):
-                ln = data[p]
-                if ln == 0:                      # records never span blocks
-                    p = (p // BLOCK + 1) * BLOCK
-                    continue
-                if ln < 34 or p + ln > len(data):
-                    break
-                rec = data[p:p + ln]
-                p += ln
-                namelen = rec[32]
-                raw_name = rec[33:33 + namelen]
-                if bytes(raw_name) in (b'\x00', b'\x01'):
-                    continue
-                flags = rec[self.FLAGS_AT]
-                extent = (u32(rec, 2) + rec[1], u32(rec, 10))
+        for rec in _records(blocks):
+            more = rec[self.FLAGS_AT] & 0x80
+            if pending is not None:
+                extent = self._extent_of(rec)
+                pending.extents.append(extent)
+                pending.size += extent[1]
+                if not more:
+                    pending = None
+                continue
+            info = self._describe(rec)
+            if info is None:
+                continue
+            mode, extent = info['mode'], info['extent']
+            if stat.S_ISDIR(mode) and extent[0] in ancestors:
+                continue                         # a loop would never end
 
-                if pending is not None:
-                    pending.extents.append(extent)
-                    pending.size += extent[1]
-                    if not flags & 0x80:
-                        pending = None
-                    continue
-                if flags & 4:                    # associated file
-                    continue
-
-                info = {'mtime': short_time(rec[18:18 + self.DATE_BYTES])}
-                if self.rock_ridge:
-                    rockridge.describe(rec[33 + namelen + (1 - namelen % 2):], self._rr_skip,
-                                       self._blocks, info)
-                    if info.get('relocated'):
-                        continue
-                is_dir = bool(flags & 2)
-                if 'child_link' in info:         # deep directory moved elsewhere
-                    dot = self._blocks(info['child_link'], 34)
-                    if len(dot) < 34:
-                        continue
-                    extent = (u32(dot, 2) + dot[1], u32(dot, 10))
-                    is_dir = True
-                    info.pop('mode', None)
-
-                name = info.get('name') or self._plain_name(raw_name)
-                name = name.replace(b'/', b'_').replace(b'\0', b'')
-                if name in (b'', b'.', b'..'):
-                    continue
-                if name in children:
-                    # Carrying on from the last number keeps a directory full
-                    # of one name from taking a search for each of them.
-                    n, plain = repeats.get(name, 1), name
-                    while name in children:
-                        n += 1
-                        name = plain + b'~%d' % n
-                    repeats[plain] = n
-
-                mode = info.get('mode')
-                if mode is not None and stat.S_IFMT(mode) not in FILE_TYPES:
-                    mode = None                  # nonsense: go by the directory record
-                if mode is None or (is_dir and not stat.S_ISDIR(mode)):
-                    mode = stat.S_IFDIR | 0o555 if is_dir else stat.S_IFREG | 0o444
-                elif stat.S_ISDIR(mode):
-                    mode = stat.S_IFDIR | (mode & 0o555) | 0o555
-                else:
-                    mode = stat.S_IFMT(mode) | (mode & 0o555) | 0o444
-                if stat.S_ISLNK(mode) and 'target' not in info:
-                    mode = stat.S_IFREG | 0o444
-                if stat.S_ISDIR(mode) and extent[0] in ancestors:
-                    continue                     # a loop would never end
-
-                child = IsoNode(self._next_ino + len(listing), node.ino, name, mode)
-                child.mtime = info['mtime']
-                child.extents = [extent]
-                child.size = extent[1]
-                if stat.S_ISLNK(mode):
-                    child.target = info['target']
-                    child.size = len(child.target)
-                elif not stat.S_ISDIR(mode):
-                    child.nlink = info.get('nlink') or 1
-                    if flags & 0x80:
-                        pending = child
-                children[name] = child
-                listing.append(child)
+            name = _unused(info['name'], children, repeats)
+            child = IsoNode(self._next_ino + len(listing), node.ino, name, mode)
+            child.mtime = info['mtime']
+            child.extents = [extent]
+            child.size = extent[1]
+            if stat.S_ISLNK(mode):
+                child.target = info['target']
+                child.size = len(child.target)
+            elif not stat.S_ISDIR(mode):
+                child.nlink = info.get('nlink') or 1
+                if more:
+                    pending = child
+            children[name] = child
+            listing.append(child)
 
         # Only a directory read to its end takes inode numbers: one that fails
         # half way is read again later and must not leave its nodes behind.
         self._next_ino += len(listing)
         for child in listing:
             self._nodes[child.ino] = child
-
         if self.rock_ridge and node.ino == ROOT_INO:
-            # mkisofs parks over-deep directories in /rr_moved; they are shown
-            # where they belong, so the parking lot itself is just clutter.
-            for name in (b'rr_moved', b'.rr_moved'):
-                lot = children.get(name)
-                if lot is not None and lot.is_dir:
-                    try:
-                        self._parse(lot)
-                    except OSError:
-                        continue                 # unreadable: leave it to be seen
-                    if not lot.children:
-                        del children[name]
-                        listing.remove(lot)
-
+            self._hide_parking_lot(children, listing)
         node.listing = tuple(listing)
         node.children = children
+
+    def _extents_above(self, node):
+        """The first blocks of a directory and of all it is in."""
+        found = set()
+        while True:
+            found.update(lba for lba, _ in node.extents)
+            if node.ino == ROOT_INO:
+                return found
+            node = self._nodes[node.parent]
+
+    @staticmethod
+    def _extent_of(rec):
+        """(first block, length in bytes) of what a record describes."""
+        return u32(rec, 2) + rec[1], u32(rec, 10)
+
+    def _describe(self, rec):
+        """What a directory record says, as a dictionary with at least the
+        name, mode, mtime and extent, or None when it is not to be shown."""
+        flags, namelen = rec[self.FLAGS_AT], rec[32]
+        if flags & 4:                            # associated file
+            return None
+        info = {'mtime': short_time(rec[18:18 + self.DATE_BYTES]), 'extent': self._extent_of(rec)}
+        if self.rock_ridge:
+            rockridge.describe(rec[33 + namelen + (1 - namelen % 2):], self._rr_skip,
+                               self._blocks, info)
+            if info.get('relocated'):
+                return None
+        is_dir = bool(flags & 2)
+        if 'child_link' in info:                 # deep directory moved elsewhere
+            dot = self._blocks(info['child_link'], 34)
+            if len(dot) < 34:
+                return None
+            info['extent'] = self._extent_of(dot)
+            is_dir = True
+            info.pop('mode', None)
+
+        name = info.get('name') or self._plain_name(rec[33:33 + namelen])
+        info['name'] = name.replace(b'/', b'_').replace(b'\0', b'')
+        if info['name'] in (b'', b'.', b'..'):
+            return None
+        info['mode'] = _mode(info.get('mode'), is_dir, 'target' in info)
+        return info
+
+    def _hide_parking_lot(self, children, listing):
+        """mkisofs parks over-deep directories in /rr_moved; they are shown
+        where they belong, so the parking lot itself is just clutter."""
+        for name in (b'rr_moved', b'.rr_moved'):
+            lot = children.get(name)
+            if lot is not None and lot.is_dir:
+                try:
+                    self._parse(lot)
+                except OSError:
+                    continue                     # unreadable: leave it to be seen
+                if not lot.children:
+                    del children[name]
+                    listing.remove(lot)
 
     @classmethod
     def find_base(cls, source, guesses):
