@@ -64,10 +64,15 @@ class GdiFormat(IndexFormat):
             return False
 
     def indexes_near(self, path):
-        # Track files are called track01.bin and so on, whatever the index is called.
-        folder = os.path.dirname(path)
-        return sorted(os.path.join(folder, name) for lower, name in names_in(folder)
+        # Track files are called track01.bin and so on, whatever the index is
+        # called.  A folder can hold many, of which most are ruled out by not
+        # having the name in them; looking for all the files they list takes longer.
+        folder, base = os.path.split(path)
+        near = sorted(os.path.join(folder, name) for lower, name in names_in(folder)
                       if lower.endswith(self.index_suffix))
+        if len(near) < 2 or not all(' ' <= char <= '~' for char in base):
+            return near                 # the text may be in another encoding than the name
+        return [index for index in near if base.lower() in peek_text(index, 1 << 20).lower()]
 
     def parse(self, path):
         tracks = []

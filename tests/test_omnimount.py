@@ -1027,6 +1027,15 @@ class GdRom(ContainerCase):
         self.assertIsNone(containers.image_of(image('gd/stray.bin')))
         self.assertIsNone(containers.image_of(image('notes.gdi')))
 
+    def test_only_an_index_that_mentions_the_file_is_followed(self):
+        for name in ('one', 'two', 'three'):
+            write(image('many/%s.gdi' % name), '1\n1 45000 4 2352 "%s 1.BIN" 0\n' % name)
+            write(image('many/%s 1.bin' % name), raw_sectors(ISO['game'], 1))
+        with mock.patch.object(containers.GdiFormat, 'parse', autospec=True,
+                               side_effect=containers.GdiFormat.parse) as parsed:
+            self.assertEqual(containers.image_of(image('many/two 1.bin')), image('many/two.gdi'))
+            self.assertEqual(parsed.call_count, 1)
+
     def test_span_source(self):
         a, b = os.urandom(20 * BLOCK), os.urandom(20 * BLOCK + 10)
         self.check_source(SpanSource([(20, MemorySource(b)), (0, MemorySource(a))]), a + b)
