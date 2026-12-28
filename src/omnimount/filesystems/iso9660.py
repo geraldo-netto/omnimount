@@ -14,10 +14,12 @@ import struct
 import threading
 
 from ..api import BLOCK, ROOT_INO, FilesystemFormat, ImageError, Node, Volume
+from ..names import cut
 from . import rockridge
 from .fields import long_time, short_time, u32
 
 MAX_DIR_BYTES = 64 << 20      # refuse absurd directories in broken images
+MAX_NAME = 1000               # bytes; FUSE takes 1024, and "~2" may have to be added
 SEARCH_BLOCKS = 4096          # how far past the volume descriptors a root directory is sought
 FILE_TYPES = (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK, stat.S_IFCHR, stat.S_IFBLK,
               stat.S_IFIFO, stat.S_IFSOCK)
@@ -321,7 +323,7 @@ class IsoVolume(Volume):
             info.pop('mode', None)
 
         name = info.get('name') or self._plain_name(rec[33:33 + namelen])
-        info['name'] = name.replace(b'/', b'_').replace(b'\0', b'')
+        info['name'] = cut(name.replace(b'/', b'_').replace(b'\0', b''), MAX_NAME)
         if info['name'] in (b'', b'.', b'..'):
             return None
         info['mode'] = _mode(info.get('mode'), is_dir, 'target' in info)

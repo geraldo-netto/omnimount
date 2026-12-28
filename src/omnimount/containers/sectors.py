@@ -136,7 +136,7 @@ class SectorFileSource(BoundedSource):
         index, within = divmod(pos, BLOCK)
         count = (within + size + BLOCK - 1) // BLOCK
         buf = memoryview(read_at(self.fd, count * self.sector_size,
-                                  self.offset + index * self.sector_size))
+                                 self.offset + index * self.sector_size))
         skip, step = self.data_offset, self.sector_size
         if count == 1:
             return bytes(buf[skip + within:skip + min(BLOCK, within + size)])

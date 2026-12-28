@@ -2029,6 +2029,29 @@ class Iso9660Volumes(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'incomplete'):
             volume.read(node, 0, node.size)
 
+    def rock_ridge_file(self, entries):
+        """run.sh as it is with these Rock Ridge entries instead of its own."""
+        iso = bytearray(ISO['rr'])
+        name = iso.index(b'RUN.SH;1')
+        record, area = name - 33, name + 8 + 1
+        end = record + iso[record]
+        here = struct.pack('<2sBB6I', b'CE', 28, 1, len(iso) // BLOCK, 0, 0, 0, len(entries), 0)
+        iso[area:end] = here.ljust(end - area, b'\0')
+        names = [node.name for node in self.volume('rr').children(self.volume('rr').node(ROOT_INO))]
+        volume = Iso9660().open(MemorySource(bytes(iso) + entries), track())
+        return volume.children(volume.node(ROOT_INO))[names.index(b'run.sh')]
+
+    def test_name_longer_than_the_kernel_takes(self):
+        for text, expected in (
+                (b'n' * 1000, b'n' * 1000), (b'n' * 1001, b'n' * 1000),
+                (b'n' * 100000, b'n' * 1000), (b'n' * 999 + 'ü'.encode() * 9, b'n' * 999),
+                (b'n' * 998 + 'ü'.encode() * 9, b'n' * 998 + 'ü'.encode()),
+                (b'\xbf' * 1100, b'\xbf' * 1000)):
+            entries = b''.join(
+                struct.pack('<2sBBB', b'NM', 5 + len(text[at:at + 250]), 1, 0) + text[at:at + 250]
+                for at in range(0, len(text), 250))
+            self.assertEqual(self.rock_ridge_file(entries).name, expected)
+
     def test_interleaved_file_is_an_error(self):
         data = bytearray(ISO['plain'])
         record = data.index(b'\nDATA.BIN;1') - 32
