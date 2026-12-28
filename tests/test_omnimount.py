@@ -349,6 +349,34 @@ class Containers(ContainerCase):
             self.assertEqual(chosen.file, image('un quoted.bin'), line)
             source.close()
 
+    def test_cue_of_a_disc_that_was_added_to(self):
+        first, second, later = two_sessions()
+        blocks = len(first) // BLOCK
+        write(image('added1.bin'), raw_sectors(first, 1))
+        write(image('added2.bin'), raw_sectors(later, 1))
+        write(image('added2 pregap.bin'), raw_sectors(bytes(150 * BLOCK) + later, 1))
+        write(image('added all.bin'), raw_sectors(first + later, 1))
+        begin = 'REM SESSION 01\nFILE "%s" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+        between = ('REM LEAD-OUT %s\nREM SESSION 02\nREM LEAD-IN 01:00:00\nREM PREGAP 00:02:00\n'
+                   % msf(blocks))
+        track = '  TRACK 02 MODE1/2352\n'
+        for name, sheet in (
+                ('files', begin % 'added1.bin' + between + 'FILE "added2.bin" BINARY\n' + track +
+                 '    INDEX 01 00:00:00\n'),
+                ('stated', begin % 'added1.bin' + between + 'FILE "added2.bin" BINARY\n' + track +
+                 '    PREGAP 00:02:00\n    INDEX 01 00:00:00\n'),
+                ('stored', begin % 'added1.bin' + between + 'FILE "added2 pregap.bin" BINARY\n' +
+                 track + '    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n'),
+                ('one', begin % 'added all.bin' + between + track +
+                 '    INDEX 01 %s\n' % msf(blocks))):
+            with self.subTest(name):
+                write(image('added %s.cue' % name), sheet)
+                container, _, source = self.open('added %s.cue' % name)
+                source.close()
+                self.assertEqual([(t.session, t.address) for t in container.tracks],
+                                 [(1, 0), (2, second)])
+                check_sessions(self, 'added %s.cue' % name)
+
     def test_cue_cooked(self):
         _, _, source = self.open('cooked.cue')
         self.assertEqual(source.layout, '2048 bytes/sector, user data at +0')
@@ -1136,6 +1164,16 @@ def build_nero():
         os.urandom(2352 * 20) + data,
         [nrg_tao([(0, 2352 * 20, 0x07, 0), (2352 * 20, len(data), 0x0f, 170)], new=False)],
         new=False))
+    # two sessions, each with chunks of its own
+    first, second, later = two_sessions()
+    ends = gap + len(first), gap + len(first) + len(later)
+    write(image('nerodao2.nrg'), nrg_bytes(
+        bytes(gap) + first + later,
+        [nrg_dao([(2048, 0x00, 0, gap, ends[0])]), (b'SINF', struct.pack('>I', 1)),
+         nrg_dao([(2048, 0x00, ends[0], ends[0], ends[1])]), (b'SINF', struct.pack('>I', 1))]))
+    write(image('nerotao2.nrg'), nrg_bytes(
+        first + later, [nrg_tao([(0, len(first), 0x00, 0)]),
+                        nrg_tao([(len(first), len(later), 0x00, second)])]))
     write(image('junk.nrg'), os.urandom(5000))
     LAYOUTS.extend([('nero.nrg', 'simple'), ('nero old.NRG', 'rich'), ('nerotao.nrg', 'simple'),
                     ('nerotao1.nrg', 'rich')])
@@ -1156,6 +1194,14 @@ class Nero(ContainerCase):
         self.assertEqual(container.tracks[1].address, len(ISO['rr']) // BLOCK)
         self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
         self.check_source(source, ISO['rr'])
+
+    def test_disc_that_was_added_to(self):
+        for name in ('nerodao2.nrg', 'nerotao2.nrg'):
+            container, chosen, source = self.open(name)
+            source.close()
+            self.assertEqual([(t.session, t.address) for t in container.tracks],
+                             [(1, 0), (2, two_sessions()[1])])
+            check_sessions(self, name)
 
     def test_track_at_once_new(self):
         _, chosen, source = self.open('nerotao.nrg')

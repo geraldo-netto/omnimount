@@ -24,7 +24,7 @@ import struct
 
 from ..api import ContainerFormat, ImageError
 from .sectorimage import SectorContainer
-from .sectors import SectorTrack, user_data_offset
+from .sectors import SectorTrack, session_gap, user_data_offset
 
 # mode code -> (name, sector size without subchannel data, bytes of subchannel data)
 MODES = {
@@ -87,17 +87,17 @@ class NeroFormat(ContainerFormat):
 
     def _tracks(self, path, chunks):
         tracks = []
-        stored = None       # file offset where the first track's pregap begins
+        session = 0
 
         def add(mode, stride, offset, length, address):
             name, main_size, subchannel = MODES.get(mode, ('AUDIO', 2352, 0))
             stride = stride or main_size + subchannel
             data_offset = user_data_offset(name, main_size)
             tracks.append(SectorTrack(
-                number=len(tracks) + 1, kind='%s/%d' % (name, stride), is_data=data_offset is not None,
-                file=path, address=address, sector_size=stride,
-                data_offset=data_offset,
-                offset=offset, blocks=length // stride, session=1))
+                number=len(tracks) + 1, kind='%s/%d' % (name, stride),
+                is_data=data_offset is not None, file=path, address=address, sector_size=stride,
+                data_offset=data_offset, offset=offset, blocks=length // stride,
+                session=session))
 
         at = 0
         while at + 8 <= len(chunks):
@@ -107,16 +107,20 @@ class NeroFormat(ContainerFormat):
             if name == b'END!':
                 break
             if name in (b'DAOX', b'DAOI'):
+                session += 1                    # each has a chunk of its own
                 step, offsets = (42, '>QQQ') if name == b'DAOX' else (30, '>III')
+                first = None        # (offset, address) of the session's first track
                 for p in range(22, len(body) - step + 1, step):
                     sector_size, mode = struct.unpack_from('>HB', body, p + 12)
-                    pregap, start, end = struct.unpack_from(offsets, body, p + 18)
-                    if stored is None:
-                        stored = pregap
-                    # The disc starts with a 150-sector pregap, which the file includes.
-                    address = (start - stored) // (sector_size or 2352) - 150
+                    _, start, end = struct.unpack_from(offsets, body, p + 18)
+                    if first is None:
+                        first = start, 0 if not tracks else tracks[-1].address + \
+                            tracks[-1].blocks + session_gap(session - 1)
+                    # The file goes on from track to track as the disc does.
+                    address = first[1] + (start - first[0]) // (sector_size or 2352)
                     add(mode, sector_size, start, end - start, address)
             elif name in (b'ETN2', b'ETNF'):
+                session += 1
                 step, sizes, mode_at = (32, '>QQ', 19) if name == b'ETN2' else (20, '>II', 11)
                 for p in range(0, len(body) - step + 1, step):
                     offset, size = struct.unpack_from(sizes, body, p)

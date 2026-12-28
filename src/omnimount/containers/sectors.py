@@ -45,6 +45,14 @@ def user_data_offset(mode, size):
     return 8 if size == 2336 else 0
 
 
+def session_gap(session):
+    """How many blocks lie on a disc between the end of a session and the first
+    track of the next: a lead-out of a minute and a half after the first
+    session and of half a minute after others, a lead-in of a minute, and a
+    pregap of two seconds.  An image does not hold these."""
+    return (6750 if session == 1 else 2250) + 4500 + 150
+
+
 def open_readonly(path):
     try:
         return os.open(path, os.O_RDONLY | os.O_CLOEXEC)
