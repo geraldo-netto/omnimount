@@ -2048,6 +2048,13 @@ class NemoExtension(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('fusermount3') and os.path.exists('/dev/fuse'),
                          'mounting needs fusermount3 and /dev/fuse')
+    def test_folder_whose_name_ends_in_a_space_is_opened(self):
+        shutil.copy(image('cooked.cue'), image('spaced .cue'))
+        self.assertEqual(self.mount_from_the_menu(image('spaced .cue')),
+                         (['file://' + T + '/discs/spaced%20'], []))
+
+    @unittest.skipUnless(shutil.which('fusermount3') and os.path.exists('/dev/fuse'),
+                         'mounting needs fusermount3 and /dev/fuse')
     def test_menu_follows_the_mount_state(self):
         mountpoint = run('mount', image('mode1.cue')).stdout.strip()
         try:

@@ -150,7 +150,8 @@ class OmniMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescPro
             message = message or 'omnimount ended unexpectedly.'
             self.show_error(window, failure, message[0].upper() + message[1:])
         elif on_success:
-            on_success(os.fsdecode(out).strip())
+            # Only the end of the line goes: the name itself may end in a space.
+            on_success(os.fsdecode(out[:-1] if out.endswith(b'\n') else out))
 
     def show_error(self, window, title, detail):
         parent = window if isinstance(window, Gtk.Window) else None
