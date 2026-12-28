@@ -61,7 +61,7 @@ class CsoSource(BoundedSource):
         self.index = array('I')         # where each block is; a file manager never needs it
         wanted = ((size + block_size - 1) // block_size + 1) * self.index.itemsize
         self.file_size = os.fstat(fd).st_size
-        if wanted > self.file_size:
+        if wanted > self.file_size - HEADER.size:
             raise OSError(errno.EIO, 'the index of the image is cut short')
         self.index.frombytes(os.pread(fd, wanted, HEADER.size))
         if sys.byteorder == 'big':

@@ -1361,6 +1361,18 @@ class Cso(ContainerCase):
                 source.read(block * BLOCK, BLOCK)
         source.close()
 
+    def test_index_that_ends_with_the_file(self):
+        data = cso_bytes(ISO['plain'])
+        whole = 24 + 4 * (len(ISO['plain']) // BLOCK + 1)
+        for size, error in ((whole, 'block 0 of the image is missing|damaged'),
+                            (whole - 1, 'cut short'), (whole - 4, 'cut short'),
+                            (whole - 24, 'cut short'), (24, 'cut short')):
+            write(image('index.cso'), data[:size])
+            with self.assertRaisesRegex((ImageError, OSError), error):
+                _, _, source = self.open('index.cso')
+                self.addCleanup(source.close)
+                source.read(0, BLOCK)
+
     def test_what_cannot_be_read_is_said(self):
         with self.assertRaisesRegex(ImageError, 'version 2 CSO image; only version 1'):
             open_image(image('two.cso'))
