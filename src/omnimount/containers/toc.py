@@ -21,6 +21,7 @@ import re
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file, frames, peek_text, read_text
+from .sectorimage import SectorContainer
 from .sectors import SectorTrack, user_data_offset
 
 HEADER = re.compile(r'^\s*(CD_DA|CD_ROM_XA|CD_ROM|CD_I)\b', re.M)
@@ -140,4 +141,4 @@ class CdrdaoFormat(IndexFormat):
                 data_offset=e.data_offset if has_data else None,
                 offset=offset, blocks=blocks, session=1))      # a .toc has just one
             disc_address += e.length()
-        return tracks
+        return SectorContainer(path, tracks)

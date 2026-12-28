@@ -14,7 +14,6 @@ from abc import abstractmethod
 from contextlib import contextmanager
 
 from ..api import ContainerFormat, ImageError
-from .sectorimage import SectorContainer
 
 DATA_SUFFIXES = ('.bin', '.img', '.iso', '.raw')
 
@@ -58,33 +57,43 @@ def frames(minutes, seconds, frame):
     return (int(minutes) * 60 + int(seconds)) * 75 + int(frame)
 
 
-_remembered = threading.local()
+_memory = threading.local()
 
 
 @contextmanager
-def listings_remembered():
-    """While this is in force a folder is listed once, however many formats
-    ask what is in it: each of them looks beside a file for its index."""
-    _remembered.folders = {}
+def remembering():
+    """While this is in force, what remembered() is asked for again is not
+    worked out again.  Each format looks beside a file for its index, and an
+    index is read once to see what it names and once to open the image."""
+    if getattr(_memory, 'known', None) is not None:     # in force already
+        yield
+        return
+    _memory.known = {}
     try:
         yield
     finally:
-        _remembered.folders = None
+        _memory.known = None
+
+
+def remembered(key, work_out):
+    """What `work_out` returns, or has returned for the same `key` before."""
+    known = getattr(_memory, 'known', None)
+    if known is None:
+        return work_out()
+    if key not in known:
+        known[key] = work_out()
+    return known[key]
 
 
 def names_in(folder):
     """The names in `folder`, with each in lower case: (lower, name) pairs.
     Empty when the folder cannot be read."""
-    known = getattr(_remembered, 'folders', None)
-    if known is not None and folder in known:
-        return known[folder]
-    try:
-        names = tuple((name.lower(), name) for name in os.listdir(folder))
-    except OSError:
-        names = ()
-    if known is not None:
-        known[folder] = names
-    return names
+    def list_it():
+        try:
+            return tuple((name.lower(), name) for name in os.listdir(folder))
+        except OSError:
+            return ()
+    return remembered(('names', folder), list_it)
 
 
 def _descend(folder, steps):
@@ -136,8 +145,8 @@ class IndexFormat(ContainerFormat):
 
     @abstractmethod
     def parse(self, path):
-        """Return the SectorTracks an index describes, in disc order.
-        Raises ImageError."""
+        """Return the Container an index describes, its tracks in disc order.
+        Opens none of the files it names.  Raises ImageError."""
 
     def is_index(self, path):
         """Whether `path` is an index of this format.  Formats whose suffix
@@ -167,10 +176,10 @@ class IndexFormat(ContainerFormat):
 
     def _names(self, index, path):
         try:
-            return any(os.path.samefile(name, path) for t in self.parse(index)
+            return any(os.path.samefile(name, path) for t in self.open(index).tracks
                        for name in t.files if os.path.exists(name))
         except Exception:       # a broken index names nothing, and claim() must not raise
             return False
 
     def open(self, path):
-        return SectorContainer(path, self.parse(path))
+        return remembered((self.name, path), lambda: self.parse(path))

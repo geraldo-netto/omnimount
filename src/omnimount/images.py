@@ -75,10 +75,12 @@ def _open_volume(container, track):
 
 def open_image(path, track_number=None):
     """Open the image at `path` down to its filesystem.  Raises ImageError."""
-    fmt, key = containers.identify(path)
-    if not os.path.isfile(key):
-        raise ImageError(('not a file: %s' if os.path.exists(key) else 'no such file: %s') % path)
-    container = fmt.open(key)
+    with containers.remembering():
+        fmt, key = containers.identify(path)
+        if not os.path.isfile(key):
+            raise ImageError(('not a file: %s' if os.path.exists(key) else 'no such file: %s')
+                             % path)
+        container = fmt.open(key)
     tracks = candidates(container, track_number)
     usual = track_number is None or tracks[0] == candidates(container)[0]
     refusal = None

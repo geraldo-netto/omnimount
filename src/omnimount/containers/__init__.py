@@ -12,7 +12,7 @@ from .chd import ChdFormat
 from .cso import CsoFormat
 from .cue import CueSheetFormat
 from .gdi import GdiFormat
-from .indexed import listings_remembered
+from .indexed import remembering
 from .mds import MdsFormat
 from .nrg import NeroFormat
 from .raw import RawImageFormat
@@ -33,7 +33,7 @@ def _claim(real):
     """(format, canonical image path) of the first format to claim a file, or
     None.  Nothing but a regular file is an image, and reading a pipe would hang."""
     if os.path.isfile(real):
-        with listings_remembered():
+        with remembering():
             for fmt in FORMATS:
                 key = fmt.claim(real)
                 if key:
@@ -59,8 +59,9 @@ def image_of(path):
     but audio on them.  The path is the one identify() gives."""
     try:
         real = os.path.realpath(path)
-        claimed = _claim(real) if real.lower().endswith(SUFFIXES) else None
-        return claimed[1] if claimed and _has_data(*claimed) else None
+        with remembering():
+            claimed = _claim(real) if real.lower().endswith(SUFFIXES) else None
+            return claimed[1] if claimed and _has_data(*claimed) else None
     except Exception:
         return None
 

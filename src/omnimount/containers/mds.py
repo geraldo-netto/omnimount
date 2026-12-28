@@ -82,9 +82,6 @@ class MdsFormat(IndexFormat):
         except OSError:
             return False
 
-    def open(self, path):
-        return MdsImage(path, self.parse(path))
-
     def parse(self, path):
         try:
             with open(path, 'rb') as f:
@@ -99,7 +96,7 @@ class MdsFormat(IndexFormat):
             raise ImageError('%s is damaged' % os.path.basename(path))
         if not tracks:
             raise ImageError('%s lists no tracks' % os.path.basename(path))
-        return tracks
+        return MdsImage(path, tracks)
 
     def _tracks(self, path, index):
         medium, sessions = struct.unpack_from('<HH', index, 18)

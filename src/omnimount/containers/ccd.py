@@ -9,6 +9,7 @@ import re
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file, peek_text, read_text
+from .sectorimage import SectorContainer
 from .sectors import SectorTrack
 
 LEAD_OUT = 0xA2
@@ -87,4 +88,4 @@ class CloneCdFormat(IndexFormat):
             if length is None:
                 break
             position += length
-        return tracks
+        return SectorContainer(path, tracks)

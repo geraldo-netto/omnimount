@@ -85,7 +85,4 @@ class GdiFormat(IndexFormat):
                 offset=int(m.group(7)), blocks=None, session=1))
         if not tracks:
             raise ImageError('%s lists no tracks' % os.path.basename(path))
-        return tracks
-
-    def open(self, path):
-        return GdRom(path, self.parse(path))
+        return GdRom(path, tracks)

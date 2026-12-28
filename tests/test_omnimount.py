@@ -525,6 +525,15 @@ class AwkwardImages(ContainerCase):
             self.assertEqual([call[0][0] for call in listdir.call_args_list],
                              [os.path.dirname(image(name))], name)
 
+    def test_index_is_read_once_to_find_it_and_to_open_it(self):
+        read_text = containers.cue.read_text
+        for look in (containers.image_of, lambda path: open_image(path).source.close()):
+            with mock.patch.object(containers.cue, 'read_text', wraps=read_text) as read:
+                look(image('mode1.bin'))
+                self.assertEqual(read.call_count, 1)
+                look(image('mode1.bin'))                # but is looked at anew the next time
+                self.assertEqual(read.call_count, 2)
+
     def test_audio_only_images_are_not_offered(self):
         self.assertIsNone(containers.image_of(image('odd/album.cue')))
         self.assertEqual(image_key(image('odd/album.cue')), image('odd/album.cue'))

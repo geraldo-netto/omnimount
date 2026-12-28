@@ -57,14 +57,6 @@ class CueSheetFormat(IndexFormat):
     index_suffix = '.cue'
 
     def parse(self, path):
-        return self._read(path)[0]
-
-    def open(self, path):
-        tracks, is_gdrom = self._read(path)
-        return (GdRom if is_gdrom else SectorContainer)(path, tracks)
-
-    def _read(self, path):
-        """The tracks a sheet describes, and whether it says the disc is a GD-ROM."""
         entries, cur_file, cur = [], None, None
         high_density, session = False, 1
         for line in read_text(path).splitlines():
@@ -144,4 +136,4 @@ class CueSheetFormat(IndexFormat):
                               data_offset=e.data_offset, offset=e.offset, blocks=e.blocks,
                               session=e.session)
                   for e in entries]
-        return tracks, high_density
+        return (GdRom if high_density else SectorContainer)(path, tracks)
