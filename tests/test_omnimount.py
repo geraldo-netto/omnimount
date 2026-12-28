@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.join(ROOT, 'src'))
 
 from omnimount import containers, filesystems, fuse                # noqa: E402
 from omnimount.containers import chd, chdcodecs                   # noqa: E402
-from omnimount.containers.sectors import SpanSource                # noqa: E402
+from omnimount.containers.sectors import SpanSource, detect_layout  # noqa: E402
 from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
 from omnimount.filesystems.highsierra import HighSierra            # noqa: E402
@@ -354,6 +354,27 @@ class Containers(ContainerCase):
         self.assertEqual((len(container.tracks), chosen.kind), (1, 'raw image'))
         self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
         self.check_source(source, ISO['rr'])
+
+    def test_bare_raw_image_with_subchannel_data(self):
+        for mode, name in ((1, 'baresub1.mdf'), (2, 'baresub2.bin')):
+            write(image(name), raw_sectors(ISO['rr'], mode, 96))
+            _, chosen, source = self.open(name)
+            self.assertEqual(chosen.kind, 'raw image')
+            self.assertEqual(source.layout,
+                             '2448 bytes/sector, user data at +%d' % (16 if mode == 1 else 24))
+            self.check_source(source, ISO['rr'])
+            opened = open_image(image(name))
+            self.assertEqual(describe_volume(opened.volume),
+                             describe_dir(os.path.join(T, 'rich')))
+            opened.source.close()
+
+    def test_sector_size_when_no_other_sector_tells(self):
+        sector = raw_sectors(bytes(BLOCK), 1)
+        for name, data in (('one.bin', sector), ('onesub.bin', sector + bytes(96)),
+                           ('oneaudio.bin', sector + b'\x55' * 2352 * 3)):
+            write(image('single/' + name), data)
+            with open(image('single/' + name), 'rb') as f:
+                self.assertEqual(detect_layout(f.fileno()), (2352, 16), name)
 
     def test_bare_cooked_image(self):
         _, _, source = self.open('bare.iso')

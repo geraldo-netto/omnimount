@@ -41,7 +41,7 @@ def open_readonly(path):
 
 
 def header_data_offset(fd, offset=0):
-    """Where the user data starts in a raw 2352-byte sector, read from its header.
+    """Where the user data starts in a raw sector, read from its header.
 
     16 for mode 1, 24 for mode 2 (XA), None when there is no sector header.
     """
@@ -54,13 +54,17 @@ def header_data_offset(fd, offset=0):
 def detect_layout(fd, offset=0):
     """Guess (bytes per sector, user data offset) from the contents, or None.
 
-    Raw sectors announce themselves with a sync pattern.  Without one, the only
+    Raw sectors announce themselves with a sync pattern, and the next one tells
+    whether 96 bytes of subchannel data follow each.  Without any, the only
     clue is the signature of an ISO 9660 or High Sierra volume, which sits in
     sector 16 wherever each sector size would put it.
     """
     head = os.pread(fd, 16, offset)
     if len(head) == 16 and head[:12] == SYNC:
-        return 2352, (24 if head[15] == 2 else 16)
+        sector_size = 2352                  # also when there is no second sector
+        if os.pread(fd, 12, offset + 2352) != SYNC and os.pread(fd, 12, offset + 2448) == SYNC:
+            sector_size = 2448
+        return sector_size, (24 if head[15] == 2 else 16)
     for sector_size, data_offset in ((2048, 0), (2336, 8), (2352, 16), (2352, 24)):
         start = os.pread(fd, 14, offset + 16 * sector_size + data_offset)
         if start[1:6] == b'CD001' or start[9:14] == b'CDROM':
