@@ -7,7 +7,6 @@ The few places where its predecessor High Sierra differs are class attributes
 of IsoVolume, so that filesystems/highsierra.py only has to change those.
 """
 
-import calendar
 import errno
 import re
 import stat
@@ -15,41 +14,13 @@ import struct
 import threading
 
 from ..api import BLOCK, ROOT_INO, FilesystemFormat, ImageError, Node, Volume
+from . import rockridge
+from .fields import long_time, short_time, u32
 
 MAX_DIR_BYTES = 64 << 20      # refuse absurd directories in broken images
 SEARCH_BLOCKS = 4096          # how far past the volume descriptors a root directory is sought
 FILE_TYPES = (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK, stat.S_IFCHR, stat.S_IFBLK,
               stat.S_IFIFO, stat.S_IFSOCK)
-
-
-def _u32(buf, at):
-    return struct.unpack_from('<I', buf, at)[0]
-
-
-def _iso_time(b):
-    """Decode the 7-byte directory record timestamp to Unix time."""
-    try:
-        if not (1 <= b[1] <= 12 and 1 <= b[2] <= 31):
-            return 0
-        tz = struct.unpack_from('b', b, 6)[0] if len(b) > 6 else 0
-        t = calendar.timegm((b[0] + 1900, b[1], b[2], b[3], b[4], b[5])) - tz * 900
-        return max(0, t)
-    except (IndexError, ValueError, OverflowError, struct.error):
-        return 0
-
-
-def _long_time(b):
-    """Decode the 17-byte "YYYYMMDDHHMMSSccZ" timestamp to Unix time."""
-    try:
-        s = bytes(b[:14]).decode('ascii')
-        fields = (int(s[0:4]), int(s[4:6]), int(s[6:8]), int(s[8:10]), int(s[10:12]),
-                  int(s[12:14]))
-        if not (1 <= fields[1] <= 12 and 1 <= fields[2] <= 31):
-            return 0
-        tz = struct.unpack_from('b', b, 16)[0] if len(b) > 16 else 0
-        return max(0, calendar.timegm(fields) - tz * 900)
-    except (IndexError, ValueError, OverflowError, struct.error):
-        return 0
 
 
 class IsoNode(Node):
@@ -107,7 +78,7 @@ class IsoVolume(Volume):
                              % (self.filesystem, block_size))
         self.label = bytes(primary[sig + 39:sig + 71]).decode('latin-1').strip(' \0')
         self.system_id = bytes(primary[sig + 7:sig + 39]).decode('latin-1').strip(' \0')
-        self.block_count = _u32(primary, sig + 79)
+        self.block_count = u32(primary, sig + 79)
         self._rr_skip = self._detect_rock_ridge(primary) if self.EXTENSIONS else None
         self.rock_ridge = self._rr_skip is not None
         self.joliet = joliet is not None and not self.rock_ridge
@@ -118,11 +89,11 @@ class IsoVolume(Volume):
         vd = joliet if self.joliet else primary
 
         root = IsoNode(ROOT_INO, ROOT_INO, b'', stat.S_IFDIR | 0o555)
-        root.extents = [(_u32(vd, root_at + 2) + vd[root_at + 1], _u32(vd, root_at + 10))]
+        root.extents = [(u32(vd, root_at + 2) + vd[root_at + 1], u32(vd, root_at + 10))]
         root.size = root.extents[0][1]
-        root.mtime = _iso_time(vd[root_at + 18:root_at + 18 + self.DATE_BYTES])
+        root.mtime = short_time(vd[root_at + 18:root_at + 18 + self.DATE_BYTES])
         if not root.mtime and self.CREATED_AT:
-            root.mtime = _long_time(vd[self.CREATED_AT:self.CREATED_AT + 17])
+            root.mtime = long_time(vd[self.CREATED_AT:self.CREATED_AT + 17])
         self._nodes[ROOT_INO] = root
 
     def _blocks(self, lba, size, offset=0):
@@ -177,98 +148,13 @@ class IsoVolume(Volume):
                 break
         return parts[0] if len(parts) == 1 else b''.join(parts)
 
-    # -- Rock Ridge ---------------------------------------------------------
-
     def _detect_rock_ridge(self, pvd):
-        """Return the per-record SUSP skip length, or None without Rock Ridge."""
+        root_at = self.ROOT_RECORD_AT
         try:
-            root_at = self.ROOT_RECORD_AT
-            rec = self._blocks(_u32(pvd, root_at + 2) + pvd[root_at + 1], BLOCK)
-            if len(rec) < 34 or rec[0] < 34:
-                return None
-            su = rec[34:rec[0]]
-            for start in (0, 14):          # 14: after a CD-ROM XA attribute record
-                if bytes(su[start:start + 2]) == b'SP' and len(su) >= start + 7 and \
-                        bytes(su[start + 4:start + 6]) == b'\xbe\xef':
-                    skip = su[start + 6]
-                    for sig, body in self._susp(su, start):
-                        if sig in (b'PX', b'RR', b'NM') or (sig == b'ER' and (
-                                b'RRIP' in bytes(body) or b'IEEE_' in bytes(body))):
-                            return skip
+            rec = self._blocks(u32(pvd, root_at + 2) + pvd[root_at + 1], BLOCK)
         except OSError:
-            pass
-        return None
-
-    def _susp(self, area, skip):
-        """Yield (signature, body) of each system-use entry, following CE links."""
-        area = area[skip:]
-        hops = 0
-        while area is not None:
-            p, more = 0, None
-            while p + 4 <= len(area):
-                sig, ln = bytes(area[p:p + 2]), area[p + 2]
-                if ln < 4 or p + ln > len(area):
-                    break
-                body = area[p + 4:p + ln]
-                if sig == b'CE' and len(body) >= 24:
-                    more = (_u32(body, 0), _u32(body, 8), _u32(body, 16))
-                elif sig == b'ST':
-                    break
-                else:
-                    yield sig, body
-                p += ln
-            area = None
-            if more and hops < 32 and 0 < more[2] <= (1 << 20):
-                hops += 1
-                area = self._blocks(more[0], more[2], more[1])
-
-    def _rock_ridge(self, su, info):
-        """Fill `info` from the Rock Ridge entries of one directory record."""
-        name = b''
-        link, joining = [], False
-        for sig, body in self._susp(su, self._rr_skip):
-            if sig == b'NM' and len(body) >= 1:
-                if not body[0] & 6:
-                    name += bytes(body[1:])
-            elif sig == b'PX' and len(body) >= 12:
-                info['mode'] = _u32(body, 0)
-                info['nlink'] = _u32(body, 8)
-            elif sig == b'TF' and len(body) >= 1:
-                flags, p = body[0], 1
-                width = 17 if flags & 0x80 else 7
-                for bit in range(7):
-                    if flags & (1 << bit):
-                        if bit == 1 and p + width <= len(body):
-                            stamp = body[p:p + width]
-                            info['mtime'] = _long_time(stamp) if width == 17 \
-                                else _iso_time(stamp)
-                        p += width
-            elif sig == b'SL' and len(body) >= 1:
-                p = 1
-                while p + 2 <= len(body):
-                    cflags, clen = body[p], body[p + 1]
-                    text = bytes(body[p + 2:p + 2 + clen])
-                    p += 2 + clen
-                    if cflags & 8:
-                        link, joining = [b''], False
-                        continue
-                    if cflags & 2:
-                        text = b'.'
-                    elif cflags & 4:
-                        text = b'..'
-                    if joining and link:
-                        link[-1] += text
-                    else:
-                        link.append(text)
-                    joining = bool(cflags & 1)
-            elif sig == b'CL' and len(body) >= 4:
-                info['child_link'] = _u32(body, 0)
-            elif sig == b'RE':
-                info['relocated'] = True
-        if name:
-            info['name'] = name
-        if link:
-            info['target'] = b'/' if link == [b''] else b'/'.join(link)
+            return None
+        return rockridge.detect(rec, self._blocks)
 
     # -- directories --------------------------------------------------------
 
@@ -325,7 +211,7 @@ class IsoVolume(Volume):
                 if bytes(raw_name) in (b'\x00', b'\x01'):
                     continue
                 flags = rec[self.FLAGS_AT]
-                extent = (_u32(rec, 2) + rec[1], _u32(rec, 10))
+                extent = (u32(rec, 2) + rec[1], u32(rec, 10))
 
                 if pending is not None:
                     pending.extents.append(extent)
@@ -336,9 +222,10 @@ class IsoVolume(Volume):
                 if flags & 4:                    # associated file
                     continue
 
-                info = {'mtime': _iso_time(rec[18:18 + self.DATE_BYTES])}
+                info = {'mtime': short_time(rec[18:18 + self.DATE_BYTES])}
                 if self.rock_ridge:
-                    self._rock_ridge(rec[33 + namelen + (1 - namelen % 2):], info)
+                    rockridge.describe(rec[33 + namelen + (1 - namelen % 2):], self._rr_skip,
+                                       self._blocks, info)
                     if info.get('relocated'):
                         continue
                 is_dir = bool(flags & 2)
@@ -346,7 +233,7 @@ class IsoVolume(Volume):
                     dot = self._blocks(info['child_link'], 34)
                     if len(dot) < 34:
                         continue
-                    extent = (_u32(dot, 2) + dot[1], _u32(dot, 10))
+                    extent = (u32(dot, 2) + dot[1], u32(dot, 10))
                     is_dir = True
                     info.pop('mode', None)
 
@@ -431,14 +318,14 @@ class IsoVolume(Volume):
         try:
             pvd = source.read(16 * BLOCK, BLOCK)
             if len(pvd) < BLOCK or pvd[sig:sig + 5] != cls.SIGNATURE or \
-                    not _u32(pvd, root_at + 10):
+                    not u32(pvd, root_at + 10):
                 return None
-            extent = _u32(pvd, root_at + 2)
+            extent = u32(pvd, root_at + 2)
             first = extent + pvd[root_at + 1]       # the root directory's first block
 
             def is_root(record, exactly=True):
                 return len(record) >= 34 and record[0] >= 34 and record[32] == 1 and \
-                    record[33] == 0 and (not exactly or _u32(record, 2) == extent)
+                    record[33] == 0 and (not exactly or u32(record, 2) == extent)
 
             def guessed(exactly):
                 for base in guesses:
