@@ -228,7 +228,10 @@ class IsoVolume(Volume):
                 self._parse(node, blocks)
 
     def _read_directory(self, node):
-        return [self._extent(lba, min(length, MAX_DIR_BYTES)) for lba, length in node.extents]
+        size = sum(length for _, length in node.extents)
+        if size > MAX_DIR_BYTES:
+            raise OSError(errno.EIO, 'a directory of %d bytes is not read' % size)
+        return [self._extent(lba, length) for lba, length in node.extents]
 
     def _parse(self, node, blocks=None):
         """Take in every record of a directory, whose contents are `blocks`

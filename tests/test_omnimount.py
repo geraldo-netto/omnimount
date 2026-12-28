@@ -40,6 +40,7 @@ from omnimount.containers.sectors import detect_layout             # noqa: E402
 from omnimount.containers.spans import SpanSource                  # noqa: E402
 from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
+from omnimount.filesystems import iso9660                          # noqa: E402
 from omnimount.filesystems.highsierra import HighSierra            # noqa: E402
 from omnimount.fuse import FuseServer                              # noqa: E402
 from omnimount.filesystems.iso9660 import Iso9660                  # noqa: E402
@@ -2052,6 +2053,15 @@ class Iso9660Volumes(unittest.TestCase):
                 attempt(sub)
             self.assertEqual(caught.exception.errno, errno.EIO)
         self.assertEqual(volume.node_count(), len(volume.children(root)) + 1)
+
+    def test_directory_too_large_to_be_true(self):
+        volume = Iso9660().open(MemorySource(ISO['rr']), track())
+        big = volume.lookup(volume.node(ROOT_INO), b'big')
+        with mock.patch.object(iso9660, 'MAX_DIR_BYTES', big.size - 1):
+            with self.assertRaisesRegex(OSError, 'a directory of %d bytes' % big.size):
+                volume.children(big)
+        with mock.patch.object(iso9660, 'MAX_DIR_BYTES', big.size):
+            self.assertEqual(len(volume.children(big)), 43)
 
     def test_truncated_root_directory_fails_only_when_listed(self):
         iso = bytearray(ISO['plain'])
