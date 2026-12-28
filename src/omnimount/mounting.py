@@ -217,7 +217,8 @@ def _close(descriptors):
 
 def mount_root():
     root = os.environ.get('OMNIMOUNT_ROOT') or os.path.join('~', 'Discs')
-    return os.path.abspath(os.path.expanduser(root))
+    # With links resolved, as the kernel lists what is mounted by its real path.
+    return os.path.realpath(os.path.expanduser(root))
 
 
 def pick_mountpoint(key, suffix=''):

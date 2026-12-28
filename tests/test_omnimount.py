@@ -2277,6 +2277,24 @@ class Mounting(unittest.TestCase):
         self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
         self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'relative discs'))))
 
+    def test_mount_root_that_is_a_link(self):
+        # What is mounted there must be recognised, or looking at the folder of a
+        # server that has stopped answering holds up every other mount.
+        os.makedirs(os.path.join(T, 'linked'), exist_ok=True)
+        os.symlink('linked', os.path.join(T, 'link'))
+        self.addCleanup(os.remove, os.path.join(T, 'link'))
+        env = dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'link'))
+        first = run('mount', image('mode1.cue'), env=env)
+        self.assertEqual(first.stdout, os.path.join(T, 'linked', 'mode1') + '\n', first.stderr)
+        server = max(self.servers(image('mode1.cue')))
+        os.kill(server, signal.SIGSTOP)
+        try:
+            other = run('mount', image('cooked.cue'), env=env, timeout=9)
+            self.assertEqual(other.stdout, os.path.join(T, 'linked', 'cooked') + '\n',
+                             other.stderr)
+        finally:
+            os.kill(server, signal.SIGCONT)
+
     def test_foreground_mount_ends_with_the_unmount(self):
         opened = os.path.join(T, 'opened')                      # a stand-in for xdg-open
         write(os.path.join(T, 'bin/xdg-open'), '#!/bin/sh\necho "$1" > "%s"\n' % opened)
