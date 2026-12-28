@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from .api import ImageError
-from .mounts import detach, mount_table, mounted_images, probe
+from .mounts import detach, mount_table, mounted_images, probe, probe_all
 
 MARK = 'user.omnimount'   # extended attribute on the folders made here
 LOCK_WITHIN = 10.0        # seconds to wait for another omnimount to finish
@@ -38,8 +38,7 @@ def sweep():
     MountPoint.pick() made and nothing is mounted on.  Returns the mount
     points that did not answer.  Call with the Lock held."""
     stuck = []
-    for mountpoint in list(mounted_images().values()):
-        state = probe(mountpoint)
+    for mountpoint, state in probe_all(list(mounted_images().values())).items():
         if state == 'dead':
             detach(mountpoint)
         elif state == 'stuck':

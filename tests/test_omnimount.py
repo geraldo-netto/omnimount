@@ -2226,6 +2226,23 @@ class Mounting(unittest.TestCase):
         finally:
             os.kill(server, signal.SIGCONT)
 
+    def test_many_servers_that_stopped_answering_take_no_longer_than_one(self):
+        servers = []
+        for n in range(4):
+            path = image('stopped%d.cue' % n)
+            shutil.copy(image('cooked.cue'), path)
+            self.mount(path)
+            servers.append(max(self.servers(path)))
+        for server in servers:
+            os.kill(server, signal.SIGSTOP)
+        try:
+            began = time.time()
+            self.assertEqual(run('list', timeout=30).stdout.count('\tnot answering\n'), 4)
+            self.assertLess(time.time() - began, 6)             # one after the other: 8
+        finally:
+            for server in servers:
+                os.kill(server, signal.SIGCONT)
+
     def test_server_that_stopped_after_its_folder_was_looked_at_is_noticed(self):
         mountpoint = self.mount(image('mode1.cue'))
         self.assertTrue(os.listdir(mountpoint) and os.stat(mountpoint))

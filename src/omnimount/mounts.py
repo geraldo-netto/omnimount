@@ -13,6 +13,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 
 from .api import ImageError
@@ -61,30 +62,41 @@ def mounted_images():
     return found
 
 
-def probe(mountpoint):
-    """How what is mounted there is doing: 'alive', 'dead' for a FUSE
-    filesystem whose server has gone, or 'stuck' when no answer comes in time.
+def probe_all(mountpoints):
+    """{mount point: how what is mounted there is doing}: 'alive', 'dead' for a
+    FUSE filesystem whose server has gone, or 'stuck' when no answer comes in
+    time.  All are asked at once, so that many that are stuck take no longer
+    than one.
 
-    The question is put from a thread of its own, because a server that has
+    The question is put from threads of their own, because a server that has
     stopped answering would otherwise hang whoever asks, for good.  It is about
     free space, because that always reaches the server: the kernel remembers
     what the folder itself looks like, and goes on giving that when the server
     is long gone.
     """
-    answer = []
+    answers = {}
 
-    def ask():
+    def ask(mountpoint):
         try:
             os.statvfs(mountpoint)
-            answer.append('alive')
+            answers[mountpoint] = 'alive'
         except OSError as e:
-            answer.append('dead' if e.errno == errno.ENOTCONN else 'alive')
+            answers[mountpoint] = 'dead' if e.errno == errno.ENOTCONN else 'alive'
 
-    asking = threading.Thread(target=ask)
-    asking.daemon = True
-    asking.start()
-    asking.join(ANSWER_WITHIN)
-    return answer[0] if answer else 'stuck'
+    asking = [threading.Thread(target=ask, args=(mountpoint,), daemon=True)
+              for mountpoint in mountpoints]
+    deadline = time.monotonic() + ANSWER_WITHIN
+    for thread in asking:
+        thread.start()
+    for thread in asking:
+        thread.join(max(0, deadline - time.monotonic()))
+    return OrderedDict((mountpoint, answers.get(mountpoint, 'stuck'))
+                       for mountpoint in mountpoints)
+
+
+def probe(mountpoint):
+    """The same for one mount point."""
+    return probe_all([mountpoint])[mountpoint]
 
 
 def _receive_descriptor(sock):

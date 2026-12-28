@@ -122,8 +122,10 @@ def cmd_list(args):
     # image, mount point and, only when something is wrong with it, what
     notes = {'dead': '\tdead: its server is gone, unmount it',
              'stuck': '\tnot answering'}
-    for name, mountpoint in mounts.mounted_images().items():
-        print('%s\t%s%s' % (name, mountpoint, notes.get(mounts.probe(mountpoint), '')))
+    images = mounts.mounted_images()
+    states = mounts.probe_all(list(images.values()))
+    for name, mountpoint in images.items():
+        print('%s\t%s%s' % (name, mountpoint, notes.get(states[mountpoint], '')))
     return 0
 
 
