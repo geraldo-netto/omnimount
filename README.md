@@ -171,7 +171,10 @@ that folder's `FORMATS` list.
 
 Run the tests with:
 
-    python3 -m unittest discover -s tests
+    python3 tests/run.py
+
+This runs them side by side, in seconds. `python3 -m unittest discover -s tests`
+runs the same ones in the usual way, one after the other.
 
 They build their test images with `genisoimage` (`sudo apt install
 genisoimage`). The tests that really mount are skipped where `fusermount3` or
@@ -184,7 +187,7 @@ every limit, odd requests from the kernel, and strange names. It is part of the
 run above with the same few thousand cases each time. To look for new trouble,
 give it more time and it makes up new ones, here for a minute per test:
 
-    OMNIMOUNT_FUZZ=60 python3 tests/test_fuzz.py
+    OMNIMOUNT_FUZZ=60 python3 tests/run.py fuzz
 
 A failure states the number of its case; `OMNIMOUNT_FUZZ_CASE=<number>` along
 with the name of the test runs just that one again.

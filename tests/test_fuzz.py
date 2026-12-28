@@ -7,8 +7,8 @@ Whatever an image holds, it may only be refused with an ImageError or answered
 with an OSError.  It must not end the program, hang it, take all memory, leave
 files open, or pass off data as something it is not.
 
-    python3 tests/test_fuzz.py
-    OMNIMOUNT_FUZZ=60 python3 tests/test_fuzz.py       # a minute for each test
+    python3 tests/run.py fuzz
+    OMNIMOUNT_FUZZ=60 python3 tests/run.py fuzz         # a minute for each test
 
 By default each test tries a fixed number of cases, the same every time.  With
 OMNIMOUNT_FUZZ it goes on for that many seconds with cases of its own.  Each

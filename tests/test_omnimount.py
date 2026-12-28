@@ -3,7 +3,8 @@
 
 """Tests for omnimount.
 
-    python3 -m unittest discover -s tests -v
+    python3 tests/run.py                    # side by side
+    python3 -m unittest discover -s tests   # one after the other
 
 Test images are built on the fly with genisoimage.  The tests are grouped by
 layer: container formats are checked against the BlockSource contract,
