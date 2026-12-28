@@ -2013,6 +2013,20 @@ class Iso9660Volumes(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'incomplete'):
             volume.read(node, 0, node.size)
 
+    def test_interleaved_file_is_an_error(self):
+        data = bytearray(ISO['plain'])
+        record = data.index(b'\nDATA.BIN;1') - 32
+        self.assertEqual((data[record + 32], data[record + 26:record + 28]), (10, b'\0\0'))
+        for unit, gap, read in ((1, 0, True), (0, 1, True), (1, 1, False), (255, 255, False)):
+            data[record + 26:record + 28] = bytes((unit, gap))
+            volume = Iso9660().open(MemorySource(bytes(data)), track())
+            node = volume.lookup(volume.node(ROOT_INO), b'data.bin')
+            if read:
+                self.assertEqual(len(volume.read(node, 0, node.size)), node.size)
+            else:
+                with self.assertRaisesRegex(OSError, 'gaps'):
+                    volume.read(node, 0, 1)
+
     def test_truncated_file_is_an_error(self):
         whole = self.volume('plain')
         node = whole.lookup(whole.node(ROOT_INO), b'data.bin')

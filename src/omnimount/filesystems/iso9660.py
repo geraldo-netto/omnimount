@@ -24,11 +24,12 @@ FILE_TYPES = (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK, stat.S_IFCHR, stat.S_IFB
 
 
 class IsoNode(Node):
-    __slots__ = ('extents', 'children', 'listing')
+    __slots__ = ('extents', 'interleaved', 'children', 'listing')
 
     def __init__(self, ino, parent, name, mode):
         super().__init__(ino, parent, name, mode)
         self.extents = []      # [(first block, length in bytes)]
+        self.interleaved = False    # whether anything else lies between its blocks
         self.children = None   # {name: IsoNode}, filled on first use
         self.listing = ()      # the same nodes, in directory order
 
@@ -49,6 +50,11 @@ def _records(blocks):
             p += ln
             if bytes(rec[33:33 + rec[32]]) not in (b'\x00', b'\x01'):
                 yield rec
+
+
+def _has_gaps(rec):
+    """Whether a file was recorded interleaved: some blocks of it, then some to skip."""
+    return rec[26] > 0 and rec[27] > 0
 
 
 def _unused(name, children, repeats):
@@ -177,6 +183,8 @@ class IsoVolume(Volume):
     def read(self, node, offset, size):
         if offset >= node.size:
             return b''
+        if node.interleaved:
+            raise OSError(errno.EIO, 'files with gaps between their blocks are not read')
         size = min(size, node.size - offset)
         parts = []
         for lba, length in node.extents:
@@ -237,6 +245,7 @@ class IsoVolume(Volume):
                 extent = self._extent_of(rec)
                 pending.extents.append(extent)
                 pending.size += extent[1]
+                pending.interleaved |= _has_gaps(rec)
                 if not more:
                     pending = None
                 continue
@@ -252,6 +261,7 @@ class IsoVolume(Volume):
             child.mtime = info['mtime']
             child.extents = [extent]
             child.size = extent[1]
+            child.interleaved = _has_gaps(rec)
             if stat.S_ISLNK(mode):
                 child.target = info['target']
                 child.size = len(child.target)
