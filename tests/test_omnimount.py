@@ -671,6 +671,13 @@ class CloneCD(ContainerCase):
     def test_disc_that_was_added_to(self):
         check_sessions(self, 'added.ccd')
 
+    def test_track_that_begins_before_the_file(self):
+        shutil.copy(image('clone.img'), image('before.img'))
+        for index in (-1, -(1 << 62)):
+            write(image('before.ccd'), ccd_text([([(1, 4, 0, 1, None, index)], 1000)]))
+            with self.assertRaisesRegex(ImageError, 'no filesystem found'):
+                open_image(image('before.ccd'))
+
     def test_later_session_without_a_filesystem(self):
         first, second, _ = two_sessions()
         write(image('nothing.img'), raw_sectors(first, 1) + os.urandom(2352 * 300))

@@ -67,8 +67,9 @@ def open_readonly(path):
 
 def read_at(fd, size, offset):
     """os.pread(), but there is just nothing where no file can reach: a damaged
-    index may put a track further out than the system can count."""
-    return os.pread(fd, size, offset) if offset <= FARTHEST - size else b''
+    index may put a track before the start of the file, or further out than the
+    system can count."""
+    return os.pread(fd, size, offset) if 0 <= offset <= FARTHEST - size else b''
 
 
 def header_data_offset(head):
