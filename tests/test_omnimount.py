@@ -11,6 +11,7 @@ filesystems against the Volume contract (both without mounting anything), and
 the last group mounts for real through the command line (needs fusermount3).
 """
 
+import binascii
 import calendar
 import errno
 import hashlib
@@ -25,12 +26,14 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 
 from omnimount import containers, filesystems, fuse                # noqa: E402
+from omnimount.containers import chd, chdcodecs                   # noqa: E402
 from omnimount.containers.sectors import SpanSource                # noqa: E402
 from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
@@ -295,6 +298,7 @@ class ContainerCase(unittest.TestCase):
         self.assertEqual(source.read(end + 10 * BLOCK, 10), b'')
         self.assertIsInstance(source.layout, str)
         source.close()
+        self.assertIsInstance(source.layout, str)       # still known: "info" asks afterwards
 
     def open(self, name, number=None):
         fmt, key = containers.identify(image(name))
@@ -672,7 +676,7 @@ class GdRom(ContainerCase):
                          [(1, True, False), (2, False, False), (3, True, True),
                           (4, False, True), (5, True, True)])
         self.assertEqual((chosen.number, chosen.address), (3, 45000))
-        self.assertEqual(source.layout, '2352 bytes/sector, user data at +16, in 2 files')
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +16, in 2 tracks')
         self.check_source(source, ISO['game'])      # the audio between reads as zeros
 
     def test_mounts_the_game_by_default(self):
@@ -868,6 +872,433 @@ class Nero(ContainerCase):
         self.assertIsNone(containers.image_of(image('junk.nrg')))
         with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
             open_image(image('junk.nrg'))
+
+
+# --------------------------------------------------------------------------
+# CSO
+# --------------------------------------------------------------------------
+
+def deflated(data):
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return packer.compress(data) + packer.flush()
+
+
+def cso_bytes(iso, block=BLOCK, shift=0, version=1):
+    """A CSO image of `iso` as ciso writes it; a block that deflating would not
+    make smaller is stored as it is."""
+    count = -(-len(iso) // block)
+    step = 1 << shift
+    at = -(-(24 + 4 * (count + 1)) // step) * step
+    index, body = [], b''
+    for n in range(count):
+        data = iso[n * block:(n + 1) * block]
+        packed = deflated(data)
+        plain = len(packed) >= len(data)
+        index.append(at + len(body) >> shift | (0x80000000 if plain else 0))
+        body += data if plain else packed
+        body += bytes(-len(body) % step)
+    index.append(at + len(body) >> shift)
+    head = struct.pack('<4sIQIBB2x', b'CISO', 24, len(iso), block, version, shift)
+    return (head + struct.pack('<%dI' % len(index), *index)).ljust(at, b'\0') + body
+
+
+@fixtures
+def build_cso():
+    rr, plain = ISO['rr'], ISO['plain']
+    write(image('psp.cso'), cso_bytes(plain))
+    write(image('aligned.cso'), cso_bytes(rr, shift=3))       # as images over 2 GB need
+    write(image('large blocks.CSO'), cso_bytes(rr, block=8 * BLOCK + 512))
+    write(image('two.cso'), cso_bytes(plain, version=2))
+    write(image('short.cso'), cso_bytes(plain)[:200])
+    damaged = bytearray(cso_bytes(plain))
+    at = struct.unpack_from('<I', damaged, 24)[0]
+    damaged[at:at + 4] = b'\xff' * 4                          # in its first block
+    write(image('damaged.cso'), bytes(damaged))
+    write(image('junk.cso'), os.urandom(5000))
+    LAYOUTS.extend([('psp.cso', 'simple'), ('aligned.cso', 'rich')])
+
+
+class Cso(ContainerCase):
+
+    def test_blocks_are_inflated(self):
+        container, chosen, source = self.open('psp.cso')
+        self.assertEqual((len(container.tracks), chosen.kind, chosen.address), (1, 'CSO/2048', 0))
+        self.assertEqual(source.layout, 'deflated blocks of 2048 bytes')
+        self.check_source(source, ISO['plain'])
+        self.assertIn('layout:      track 1, CSO/2048 (deflated blocks of 2048 bytes)\n',
+                      run('info', image('psp.cso')).stdout)
+
+    def test_padding_between_blocks_and_blocks_stored_as_they_are(self):
+        data = cso_bytes(ISO['rr'], shift=3)
+        index = struct.unpack_from('<%dI' % (len(ISO['rr']) // BLOCK), data, 24)
+        self.assertTrue(any(i & 0x80000000 for i in index) and not all(i & 0x80000000 for i in index))
+        _, _, source = self.open('aligned.cso')
+        self.check_source(source, ISO['rr'])
+
+    def test_blocks_of_another_size(self):
+        _, _, source = self.open('large blocks.CSO')
+        self.assertEqual(source.layout, 'deflated blocks of 16896 bytes')
+        self.check_source(source, ISO['rr'])        # the last block is a short one
+
+    def test_claims(self):
+        self.assertEqual(containers.image_of(image('psp.cso')), image('psp.cso'))
+        self.assertEqual(containers.image_of(image('large blocks.CSO')), image('large blocks.CSO'))
+        self.assertIsNone(containers.image_of(image('junk.cso')))
+        with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
+            open_image(image('junk.cso'))
+
+    def test_what_cannot_be_read_is_said(self):
+        with self.assertRaisesRegex(ImageError, 'version 2 CSO image; only version 1'):
+            open_image(image('two.cso'))
+        with self.assertRaisesRegex(ImageError, 'index of the image is cut short'):
+            open_image(image('short.cso'))
+        _, _, source = self.open('damaged.cso')
+        with self.assertRaisesRegex(OSError, 'block 0 of the image is damaged'):
+            source.read(0, BLOCK)
+        self.assertEqual(source.read(BLOCK, BLOCK), ISO['plain'][BLOCK:2 * BLOCK])   # the rest is fine
+        source.close()
+
+
+# --------------------------------------------------------------------------
+# CHD
+# --------------------------------------------------------------------------
+
+# Images made by chdman 0.285, MAME's own tool, to hold the readers to what it
+# really writes: every codec, and the sectors whose error correction it leaves
+# out.  Each holds the same small ISO 9660 volume, as a DVD (createdvd, the
+# second to fourth with "-c huff", "-c flac" and "-c zstd") or as the data
+# track of a CD followed by four sectors of music (createcd from a cue sheet).
+# gdrom.chd is a GD-ROM (createcd from a .gdi): two tracks in the low-density
+# area, then the game in tracks 3 and 5 around the audio of track 4.
+FIXTURES = os.path.join(ROOT, 'tests', 'fixtures')
+VOLUME = (67584, 'cc2910d323cd1aa9ace7a4913c04b394b9d0da714bf3e43691c29d7f9af34981')
+MUSIC = (9408, 'd0f34843aba97cc61bb1142c753e4c2b50c7b5de2a029399c2521e66d5315fe0')
+GAME = (67584, 'a18bea45f9d774dda83fbf05ff2496d759f6ede40d3602bbb9ae643192280e31')
+
+
+def fixture(name):
+    return os.path.join(FIXTURES, name)
+
+
+def crc16(data):
+    return binascii.crc_hqx(data, 0xffff)
+
+
+def chd_bytes(data, hunk, unit, metadata, codecs=(b'zlib',), version=5, parent=bytes(20)):
+    """A CHD of `data` as chdman writes it, with `metadata` a list of (tag, text).
+
+    A hunk is deflated, or left as it is when that gains nothing, or said to
+    be a copy of an earlier one; with a CD codec the sectors are deflated
+    apart from what follows them, without their sync pattern.  Without codecs
+    the hunks are stored as they are and those of zeros not at all."""
+    hunks = [data[i:i + hunk].ljust(hunk, b'\0') for i in range(0, len(data), hunk)]
+
+    def pack(raw):
+        if not codecs[0].startswith(b'cd'):
+            return deflated(raw)
+        frames = [raw[i:i + 2448] for i in range(0, hunk, 2448)]
+        flags = bytearray((len(frames) + 7) // 8)
+        sectors = []
+        for n, frame in enumerate(frames):
+            if frame[:12] == SYNC:      # can be worked out again: left out
+                flags[n // 8] |= 1 << n % 8
+                frame = bytes(12) + frame[12:]
+            sectors.append(frame[:2352])
+        sectors = deflated(b''.join(sectors))
+        return (bytes(flags) + len(sectors).to_bytes(2 if hunk < 65536 else 3, 'big') + sectors
+                + deflated(b''.join(frame[2352:] for frame in frames)))
+
+    if codecs:
+        body, entries, seen = b'', [], {}       # entries: how, length, where, checksum
+        for n, raw in enumerate(hunks):
+            if raw in seen:
+                entries.append((5, 0, seen[raw], 0))
+                continue
+            seen[raw] = n
+            packed = pack(raw)
+            stored = len(packed) >= hunk
+            entries.append((4 if stored else 0, hunk if stored else len(packed),
+                            124 + len(body), crc16(raw)))
+            body += raw if stored else packed
+        # The map: a 4-bit code for each of the 16 ways, the way of each hunk,
+        # then its length and checksum, or the hunk it is a copy of.
+        fields = [(4, 4)] * 16 + [(how, 4) for how, _, _, _ in entries]
+        for how, length, where, checksum in entries:
+            fields += [(where, 32)] if how == 5 else \
+                ([(length, 24)] if how < 4 else []) + [(checksum, 16)]
+        value = count = 0
+        for number, width in fields:
+            value, count = value << width | number, count + width
+        packed_map = (value << -count % 8).to_bytes((count + 7) // 8, 'big')
+        raw_map = b''.join(bytes([how]) + length.to_bytes(3, 'big') + where.to_bytes(6, 'big')
+                           + checksum.to_bytes(2, 'big') for how, length, where, checksum in entries)
+        body += struct.pack('>IHIHBBBx', len(packed_map), 0, 124, crc16(raw_map), 24, 32, 0) \
+            + packed_map
+        map_at = 124 + len(body) - len(packed_map) - 16
+    else:
+        kept = [raw for raw in hunks if raw.strip(b'\0')]
+        places = iter(range(-(-(124 + 4 * len(hunks)) // hunk), len(hunks) + 2))
+        table = b''.join(struct.pack('>I', next(places) if raw.strip(b'\0') else 0) for raw in hunks)
+        body = (table + bytes(-(124 + len(table)) % hunk)) + b''.join(kept)
+        map_at = 124
+    for n, (tag, text) in enumerate(metadata):
+        text = text.encode() + b'\0'
+        following = 124 + len(body) + 16 + len(text) if n + 1 < len(metadata) else 0
+        entry = tag + bytes([1]) + len(text).to_bytes(3, 'big') + struct.pack('>Q', following) + text
+        if n == 0:
+            meta_at = 124 + len(body)
+        body += entry
+    names = [name for name in codecs] + [bytes(4)] * (4 - len(codecs))
+    return struct.pack('>8sII4s4s4s4sQQQII20s20s20s', b'MComprHD', 124, version, *names,
+                       len(data), map_at, meta_at if metadata else 0, hunk, unit,
+                       bytes(20), bytes(20), parent) + body
+
+
+def cd_frames(*tracks):
+    """(The frames of a CD as a CHD holds them, its track list): each track
+    is (type, bytes per sector, its sectors, the rest of its text or None)."""
+    frames, texts = [], []
+    for number, (kind, size, sectors, more) in enumerate(tracks, 1):
+        count = len(sectors) // size
+        frames += [sectors[i * size:(i + 1) * size].ljust(2352, b'\0') + b'\x55' * 96
+                   for i in range(count)]
+        frames += [bytes(2448)] * (-count % 4)        # tracks start at a multiple of four
+        texts.append((b'CHT2', 'TRACK:%d TYPE:%s SUBTYPE:NONE FRAMES:%d %s' % (
+            number, kind, count, more or 'PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0')))
+    return b''.join(frames), texts
+
+
+def chd_cd(*tracks, **how):
+    data, texts = cd_frames(*tracks)
+    return chd_bytes(data, 8 * 2448, 2448, texts, **how)
+
+
+@fixtures
+def build_chd():
+    rr, plain = ISO['rr'], ISO['plain']
+    noise = os.urandom(2352 * 10)
+
+    def put(name, data):
+        write(image('chd/' + name), data)
+
+    put('data and audio.chd', chd_cd(('MODE1_RAW', 2352, raw_sectors(rr, 1), None),
+                                     ('AUDIO', 2352, noise, None), codecs=(b'cdzl',)))
+    # the track list says mode 1 of what are mode 2 sectors
+    put('mode2.chd', chd_cd(('MODE1_RAW', 2352, raw_sectors(rr, 2), None), codecs=(b'cdzl',)))
+    put('cooked.chd', chd_cd(('MODE1', 2048, plain, None)))
+    put('mode2 short.chd', chd_cd(('MODE2', 2336, b''.join(
+        raw_sectors(plain, 2)[i + 16:i + 2352] for i in range(0, len(plain) // BLOCK * 2352, 2352)),
+        None)))
+    # audio, a data track whose pregap is in the image, audio after a pregap that is not
+    put('pregaps.chd', chd_cd(
+        ('AUDIO', 2352, noise, None),
+        ('MODE1_RAW', 2352, raw_sectors(bytes(150 * BLOCK) + plain, 1),
+         'PREGAP:150 PGTYPE:VMODE1_RAW PGSUB:NONE POSTGAP:0'),
+        ('AUDIO', 2352, noise, 'PREGAP:30 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0'),
+        ('MODE2_FORM2', 2324, bytes(2324 * 4), None), codecs=(b'cdzl',)))
+    put('not packed.chd', chd_bytes(plain, 2 * BLOCK, BLOCK, [(b'DVD ', '')], codecs=()))
+    put('dvd.chd', chd_bytes(plain, 2 * BLOCK, BLOCK, [(b'DVD ', '')]))
+    put('audio only.chd', chd_cd(('AUDIO', 2352, noise, None), codecs=(b'cdzl',)))
+    # what is not read, and what is damaged
+    put('old.chd', chd_bytes(plain, 2 * BLOCK, BLOCK, [(b'DVD ', '')], version=4))
+    put('child.chd', chd_bytes(plain, 2 * BLOCK, BLOCK, [(b'DVD ', '')], parent=b'\x01' * 20))
+    put('hard disk.chd', chd_bytes(plain, 4096, 512,
+                                   [(b'GDDD', 'CYLS:1,HEADS:1,SECS:1,BPS:512')]))
+    put('no tracks.chd', chd_bytes(bytes(8 * 2448), 8 * 2448, 2448, [(b'ABCD', 'something')]))
+    put('odd track.chd', chd_cd(('MODE9', 2352, raw_sectors(plain, 1), None)))
+    put('video.chd', chd_bytes(plain, 2 * BLOCK, BLOCK, [(b'DVD ', '')], codecs=(b'avhu',)))
+    dvd = chd_bytes(plain, 2 * BLOCK, BLOCK, [(b'DVD ', '')])
+    put('short.chd', dvd[:len(dvd) // 2])
+    map_at = struct.unpack_from('>Q', dvd, 40)[0]
+    put('map.chd', dvd[:map_at + 40] + bytes([dvd[map_at + 40] ^ 0x10]) + dvd[map_at + 41:])
+    put('hunk.chd', dvd[:130] + bytes([dvd[130] ^ 0xff]) + dvd[131:])     # in its first hunk
+    LAYOUTS.extend([('chd/data and audio.chd', 'rich'), ('chd/dvd.chd', 'simple'),
+                    ('chd/pregaps.chd', 'simple')])
+
+
+class Chd(ContainerCase):
+
+    def read_fixture(self, name, expected, number=None):
+        fmt, key = containers.identify(fixture(name))
+        container = fmt.open(key)
+        chosen = select_track(container, number)
+        source = container.open_track(chosen)
+        data = source.read(0, expected[0])
+        self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), expected, name)
+        self.assertEqual(source.read(expected[0] - 5, 5), data[-5:])
+        return container, chosen, source
+
+    def test_what_chdman_writes_as_a_dvd(self):
+        for name in ('dvd.chd', 'dvd-huff.chd', 'dvd-flac.chd'):
+            container, chosen, source = self.read_fixture(name, VOLUME)
+            self.assertEqual((len(container.tracks), chosen.kind, chosen.blocks), (1, 'DVD', 33))
+            self.assertEqual(source.layout,
+                             '2048 bytes/sector, user data at +0, in hunks of 2 sectors')
+            source.close()
+        opened = open_image(fixture('dvd.chd'))
+        self.assertEqual((opened.volume.label, opened.volume.naming), ('FIXTURE', 'Rock Ridge'))
+        opened.source.close()
+
+    def test_what_chdman_writes_as_a_cd(self):
+        container, chosen, source = self.read_fixture('cd.chd', VOLUME)
+        self.assertEqual([(t.number, t.kind, t.is_data, t.address, t.blocks)
+                          for t in container.tracks],
+                         [(1, 'MODE1/2352', True, 0, 33), (2, 'AUDIO', False, 33, 4)])
+        self.assertEqual(source.layout,
+                         '2352 bytes/sector, user data at +16, in hunks of 8 sectors')
+        # chdman left the sync pattern of these sectors out, to be worked out again
+        self.assertEqual(source.chd.hunk(0)[0][:16], bytes(12) + b'\x00\x02\x00\x01')
+        source.close()
+
+    def test_music_that_chdman_packed_as_flac(self):
+        container, _, source = self.read_fixture('cd.chd', VOLUME)
+        music, held = container.tracks[1], source.chd
+        self.assertEqual(held.codec_names[held.hunk_map()[0][music.first // held.per_hunk]],
+                         b'cdfl')
+        sectors = b''
+        for unit in range(music.first, music.first + music.blocks):
+            data, step = held.hunk(unit // held.per_hunk)
+            sectors += data[unit % held.per_hunk * step:][:2352]
+        self.assertEqual((len(sectors), hashlib.sha256(sectors).hexdigest()), MUSIC)
+        source.close()
+
+    @unittest.skipUnless(chd.zstd, 'needs Python 3.14 for Zstandard')
+    def test_what_chdman_packs_with_zstandard(self):
+        self.read_fixture('dvd-zstd.chd', VOLUME)[2].close()
+
+    def test_zstandard_without_the_module_for_it(self):
+        with mock.patch.object(chd, 'zstd', None):
+            with self.assertRaisesRegex(ImageError, 'Zstandard, which takes Python 3.14'):
+                open_image(fixture('dvd-zstd.chd'))
+
+    def test_gdrom_that_chdman_made(self):
+        container, chosen, source = self.read_fixture('gdrom.chd', GAME)
+        self.assertEqual([(t.number, t.is_data, t.address) for t in container.tracks],
+                         [(1, True, 0), (2, False, 600), (3, True, 45000), (4, False, 45026),
+                          (5, True, 45031)])
+        self.assertEqual(chosen.number, 3)
+        self.assertEqual(source.layout, '2352 bytes/sector, user data at +16, '
+                                        'in hunks of 8 sectors, in 2 tracks')
+        source.close()
+        opened = open_image(fixture('gdrom.chd'))
+        self.assertEqual(opened.volume.label, 'GAME')
+        root = opened.volume.node(ROOT_INO)
+        self.assertEqual(sorted(n.name for n in opened.volume.children(root)),
+                         [b'1st_read.bin', b'music.raw', b'zdata'])
+        level = opened.volume.lookup(opened.volume.lookup(root, b'zdata'), b'level1.dat')
+        self.assertEqual(len(opened.volume.read(level, 0, 10000)), 2500)    # in track 5
+        opened.source.close()
+        opened = open_image(fixture('gdrom.chd'), 1)
+        self.assertEqual(opened.volume.label, 'LOW')
+        opened.source.close()
+        self.assertIn('layout:      track 3, MODE1/2352 (2352 bytes/sector, user data at +16, '
+                      'in hunks of 8 sectors, in 2 tracks)\n',
+                      run('info', fixture('gdrom.chd')).stdout)
+
+    def test_data_then_audio(self):
+        container, chosen, source = self.open('chd/data and audio.chd')
+        self.assertEqual([(t.number, t.kind, t.is_data) for t in container.tracks],
+                         [(1, 'MODE1/2352', True), (2, 'AUDIO', False)])
+        self.assertEqual(container.tracks[1].address, len(ISO['rr']) // BLOCK)
+        self.check_source(source, ISO['rr'])          # must stop where the audio starts
+
+    def test_sector_header_says_where_the_user_data_starts(self):
+        _, chosen, source = self.open('chd/mode2.chd')
+        self.assertEqual(chosen.kind, 'MODE1/2352')
+        self.assertEqual(source.layout,
+                         '2352 bytes/sector, user data at +24, in hunks of 8 sectors')
+        self.check_source(source, ISO['rr'])
+
+    def test_sectors_without_headers(self):
+        _, chosen, source = self.open('chd/cooked.chd')
+        self.assertEqual(chosen.kind, 'MODE1/2048')
+        self.assertEqual(source.layout,
+                         '2048 bytes/sector, user data at +0, in hunks of 8 sectors')
+        self.check_source(source, ISO['plain'])
+        _, chosen, source = self.open('chd/mode2 short.chd')
+        self.assertEqual(source.layout,
+                         '2336 bytes/sector, user data at +8, in hunks of 8 sectors')
+        self.check_source(source, ISO['plain'])
+
+    def test_pregaps_in_the_image_and_not(self):
+        container, chosen, source = self.open('chd/pregaps.chd')
+        blocks = len(ISO['plain']) // BLOCK
+        self.assertEqual([(t.number, t.kind, t.is_data, t.address, t.first, t.blocks)
+                          for t in container.tracks],
+                         [(1, 'AUDIO', False, 0, 0, 10),
+                          (2, 'MODE1/2352', True, 160, 12 + 150, blocks),
+                          (3, 'AUDIO', False, 160 + blocks + 30, 12 + -(-(150 + blocks) // 4) * 4, 10),
+                          (4, 'MODE2/2324', False, 160 + blocks + 40,
+                           24 + -(-(150 + blocks) // 4) * 4, 4)])
+        self.assertEqual(chosen.number, 2)
+        self.check_source(source, ISO['plain'])
+        with self.assertRaisesRegex(ImageError, 'track 4 is MODE2/2324, not a data track'):
+            open_image(image('chd/pregaps.chd'), 4)
+
+    def test_image_that_is_not_packed(self):
+        _, _, source = self.open('chd/not packed.chd')
+        self.assertFalse(source.chd.compressed)
+        self.assertIn(0, source.chd.hunk_map()[1])      # a hunk of zeros is not in the file
+        self.check_source(source, ISO['plain'])
+
+    def test_dvd(self):
+        container, chosen, source = self.open('chd/dvd.chd')
+        self.assertEqual((chosen.kind, chosen.address), ('DVD', 0))
+        self.check_source(source, ISO['plain'])
+
+    def test_file_is_closed_with_the_last_of_its_tracks(self):
+        fmt, key = containers.identify(fixture('gdrom.chd'))
+        container = fmt.open(key)
+        game, low = container.open_track(select_track(container)), \
+            container.open_track(container.tracks[0])
+        held = low.chd
+        game.close()                                    # both of its tracks
+        self.assertIsNotNone(held.fd)
+        self.assertEqual(low.read(16 * BLOCK + 1, 5), b'CD001')
+        low.close()
+        self.assertIsNone(held.fd)
+
+    def test_claims(self):
+        for name in ('data and audio.chd', 'dvd.chd', 'cooked.chd'):
+            self.assertEqual(containers.image_of(image('chd/' + name)), image('chd/' + name))
+        self.assertEqual(containers.image_of(fixture('gdrom.chd')), fixture('gdrom.chd'))
+        self.assertIsNone(containers.image_of(image('chd/audio only.chd')))
+        self.assertIsNone(containers.image_of(image('chd/hard disk.chd')))   # not a disc at all
+        with self.assertRaisesRegex(ImageError, 'does not look like a CD image'):
+            open_image(image('chd/hard disk.chd'))
+
+    def test_what_is_not_read_is_said(self):
+        for name, message in (
+                ('old.chd', 'version 4 of the CHD format.*chdman copy'),
+                ('child.chd', 'differs from a parent image'),
+                ('no tracks.chd', 'lists no tracks'),
+                ('odd track.chd', 'lists a track that makes no sense'),
+                ('audio only.chd', 'no data track'),
+                ('short.chd', 'short.chd is damaged'),
+                ('map.chd', 'the map of the image is damaged'),
+                ('video.chd', 'cannot read video.chd: hunk 8 of the image cannot be read: '
+                              'it is packed as avhu, which is not read')):
+            with self.assertRaisesRegex((ImageError, OSError), message, msg=name):
+                open_image(image('chd/' + name))
+        _, _, source = self.open('chd/hunk.chd')          # the damage is in its first hunk only
+        with self.assertRaisesRegex(OSError, 'hunk 0 of the image cannot be read'):
+            source.read(0, BLOCK)
+        self.assertEqual(source.read(16 * BLOCK, BLOCK), ISO['plain'][16 * BLOCK:17 * BLOCK])
+        source.close()
+
+    def test_codes_and_bits(self):
+        bits = chdcodecs.Bits(b'\xa5\x0f')
+        self.assertEqual((bits.read(1), bits.read(3), bits.peek(4), bits.read(8), bits.read(0)),
+                         (1, 2, 5, 0x50, 0))
+        self.assertEqual((bits.signed(4), bits.overran(), bits.read(16), bits.overran()),
+                         (-1, False, 0, True))
+        # codes of one, two, three and three bits: the longest are the lowest numbers
+        table = chdcodecs.code_table([2, 1, 3, 3, 0], 3)
+        self.assertEqual([entry >> 5 for entry in table], [2, 3, 0, 0, 1, 1, 1, 1])
+        self.assertEqual([entry & 31 for entry in table], [3, 3, 2, 2, 1, 1, 1, 1])
+        for lengths in ([1, 1, 1], [3, 3, 4]):          # too many codes, a code too long
+            with self.assertRaises(chdcodecs.Damaged):
+                chdcodecs.code_table(lengths, 3)
 
 
 # --------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # OmniMount
 
-Mount CD and GD-ROM disc images read-only, from the command line or from the
-right-click menu of the Nemo file manager, without converting them first.
+Mount CD, DVD and GD-ROM disc images read-only, from the command line or from
+the right-click menu of the Nemo file manager, without converting them first.
 
 A raw disc image stores 2352 bytes per sector: 2048 bytes of data wrapped in
 sync, header and error-correction bytes. The kernel cannot loop-mount that the
@@ -19,6 +19,8 @@ through FUSE instead. The image is never modified and no root access is needed.
 | Dreamcast GD-ROM | `.gdi` with its track files |
 | cdrdao | `.toc` with its data file |
 | Nero | `.nrg` |
+| MAME CHD, holding a CD, GD-ROM or DVD | `.chd` |
+| CSO, a compressed ISO | `.cso` |
 | Bare image, no index | `.bin`, `.img`, `.iso`, `.mdf`, `.raw` |
 
 You can name either the index file or one of its data files; both mean the same
@@ -27,13 +29,20 @@ image.
 Inside the image it reads ISO 9660 with the Joliet and Rock Ridge extensions,
 and High Sierra, the older format found on early CD-ROMs.
 
-It does not read audio tracks, discs that carry only a UDF filesystem, or
-compressed images. Nothing can be written to a mounted image.
+It does not read audio tracks or discs that carry only a UDF filesystem.
+Nothing can be written to a mounted image.
+
+Of the compressed formats it reads what the current tools write: CHD version 5
+that does not depend on a parent image, and CSO version 1. An older CHD is
+brought up to date with `chdman copy -i old.chd -o new.chd`. A CHD packed with
+Zstandard needs Python 3.14 or later. Files of uncompressed sound inside a CHD
+are packed as FLAC, which is decoded slowly, a few megabytes a second.
 
 ## Requirements
 
 - Linux with FUSE
-- Python 3.5 or later; only the standard library is used
+- Python 3.5 or later (3.14 for CHD images packed with Zstandard); only the
+  standard library is used
 - `fusermount3`, from the `fuse3` package
 - For the Nemo menu: Nemo's Python support, the `python-nemo` package
 
@@ -132,6 +141,8 @@ the same time; each gets its own folder, such as `~/Discs/Game (track 3)`.
 - **`omnimount list` marks a mount as `not answering`**, or unmounting fails
   because files are still open: detach it with `omnimount unmount -z`.
 - **`fusermount3 not found`**: install the `fuse3` package.
+- **A file in a CHD or CSO image gives an input/output error**: that part of
+  the image is damaged. `chdman verify -i image.chd` checks a CHD as a whole.
 - **Permission denied on a mount point you chose**: where AppArmor confines
   `fusermount3`, the mount point has to be under your home directory, `/tmp`,
   `/mnt` or `/media`.
@@ -143,7 +154,8 @@ the same time; each gets its own folder, such as `~/Discs/Game (track 3)`.
 The code is in `src/omnimount`. Mounting is a chain of three steps, each behind
 an interface described in `src/omnimount/api.py`:
 
-- `containers/` turns an image format into tracks of 2048-byte blocks
+- `containers/` turns an image format into tracks of 2048-byte blocks,
+  unpacking them where the format is a compressed one
 - `filesystems/` turns those blocks into files and directories
 - `fuse.py` presents the result as a mounted directory, speaking the FUSE
   kernel protocol directly, so no FUSE library is needed
@@ -158,6 +170,8 @@ Run the tests with:
 They build their test images with `genisoimage` (`sudo apt install
 genisoimage`). The tests that really mount are skipped where `fusermount3` or
 `/dev/fuse` is missing, and the Nemo tests where Nemo's Python bindings are.
+The CHD images in `tests/fixtures` were made by `chdman`, MAME's own tool, so
+that the reader is held to what that really writes.
 
 ## Licence
 

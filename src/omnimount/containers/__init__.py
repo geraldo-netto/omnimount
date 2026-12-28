@@ -8,6 +8,8 @@ import os
 
 from ..api import ImageError
 from .ccd import CloneCdFormat
+from .chd import ChdFormat
+from .cso import CsoFormat
 from .cue import CueSheetFormat
 from .gdi import GdiFormat
 from .indexed import listings_remembered
@@ -20,7 +22,7 @@ RAW = RawImageFormat()
 
 # Asked in this order; the first to claim a file gets it.
 FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), GdiFormat(), CdrdaoFormat(),
-           NeroFormat(), RAW)
+           NeroFormat(), ChdFormat(), CsoFormat(), RAW)
 
 
 # Every ending a file that is part of an image can have.

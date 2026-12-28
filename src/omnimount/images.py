@@ -6,7 +6,7 @@
 import os
 
 from . import containers, filesystems
-from .api import ImageError
+from .api import BLOCK, ImageError
 
 
 class OpenedImage:
@@ -67,6 +67,11 @@ def open_image(path, track_number=None):
     try:
         volume = filesystems.open_volume(source, track)
         if volume is None:
+            try:                    # because the track cannot be read at all?
+                source.read(16 * BLOCK, BLOCK)
+            except OSError as e:
+                raise ImageError('cannot read %s: %s'
+                                 % (os.path.basename(track.file), e.strerror or e))
             known = ', '.join(f.name for f in filesystems.FORMATS)
             raise ImageError('no filesystem found in %s (track %d, %s); supported: %s'
                              % (os.path.basename(track.file), track.number, track.kind, known))

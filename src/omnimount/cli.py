@@ -124,14 +124,14 @@ def cmd_info(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog='omnimount',
-        description='Mount disc images (CUE/BIN, CloneCD, Alcohol 120%, GD-ROM, cdrdao, Nero '
-                    'and bare raw images) read-only, without converting them.')
+        description='Mount disc images (CUE/BIN, CloneCD, Alcohol 120%, GD-ROM, cdrdao, Nero, '
+                    'CHD, CSO and bare raw images) read-only, without converting them.')
     sub = parser.add_subparsers(dest='command', metavar='COMMAND')
     sub.required = True         # as an argument, add_subparsers() only takes it from 3.7
 
     p = sub.add_parser('mount', help='mount an image')
     p.add_argument('image', help='the index of an image (.cue, .ccd, .mds, .gdi, .toc), one of '
-                                 'its data files, or a .nrg/.bin/.img/.iso image')
+                                 'its data files, or a .nrg/.chd/.cso/.bin/.img/.iso image')
     p.add_argument('mountpoint', nargs='?',
                    help='existing empty directory (default: ~/Discs/<image name>)')
     p.add_argument('-t', '--track', type=int,

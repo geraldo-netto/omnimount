@@ -25,7 +25,9 @@ from .sectors import SectorContainer, SectorTrack, SpanSource, default_data_offs
 HIGH_DENSITY = 45000
 
 
-class GdRom(SectorContainer):
+class HighDensityArea:
+    """For a Container that holds a GD-ROM, of whatever format: put before
+    the class that opens its tracks one by one."""
 
     def _high_density(self):
         return [t for t in self.tracks if t.is_data and t.address >= HIGH_DENSITY]
@@ -47,6 +49,10 @@ class GdRom(SectorContainer):
                 source.close()
             raise
         return SpanSource(parts)
+
+
+class GdRom(HighDensityArea, SectorContainer):
+    pass
 
 
 class GdiFormat(IndexFormat):

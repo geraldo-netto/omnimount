@@ -126,7 +126,7 @@ class SpanSource(BlockSource):
 
     @property
     def layout(self):
-        return '%s, in %d files' % (self.parts[0][1].layout, len(self.parts))
+        return '%s, in %d tracks' % (self.parts[0][1].layout, len(self.parts))
 
     def read(self, pos, size):
         if size <= 0:
