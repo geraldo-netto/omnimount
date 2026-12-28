@@ -36,7 +36,8 @@ sys.path.insert(0, os.path.join(ROOT, 'src'))
 
 from omnimount import containers, filesystems, fuse                # noqa: E402
 from omnimount.containers import chdcodecs, chdfile               # noqa: E402
-from omnimount.containers.sectors import SpanSource, detect_layout  # noqa: E402
+from omnimount.containers.sectors import detect_layout             # noqa: E402
+from omnimount.containers.spans import SpanSource                  # noqa: E402
 from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
 from omnimount.filesystems.highsierra import HighSierra            # noqa: E402

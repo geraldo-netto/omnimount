@@ -17,10 +17,12 @@ its data tracks.
 
 import os
 import re
+from functools import partial
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file, names_in, peek_text, read_text
-from .sectors import SectorContainer, SectorTrack, SpanSource, user_data_offset
+from .sectors import SectorContainer, SectorTrack, user_data_offset
+from .spans import open_span
 
 HIGH_DENSITY = 45000
 
@@ -40,15 +42,8 @@ class HighDensityArea:
         area = self._high_density()
         if len(area) < 2 or track != area[0]:
             return super().open_track(track)
-        parts = []
-        try:
-            for t in area:
-                parts.append((t.address - track.address, super().open_track(t)))
-        except ImageError:
-            for _, source in parts:
-                source.close()
-            raise
-        return SpanSource(parts)
+        opener = super().open_track
+        return open_span([(t.address - track.address, partial(opener, t)) for t in area])
 
 
 class GdRom(HighDensityArea, SectorContainer):
