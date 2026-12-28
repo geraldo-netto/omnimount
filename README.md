@@ -96,6 +96,9 @@ same).
 `mount` prints where the image was mounted. Mounting an image that is already
 mounted prints the existing place instead of mounting it twice.
 
+With `-f`, Ctrl-C unmounts the image. While files are open from it the command
+goes on serving them until they are closed; a second Ctrl-C ends it at once.
+
     omnimount mount IMAGE [MOUNTPOINT]   mount an image
         -t N, --track N                  mount data track N, not the default
         -f, --foreground                 stay in the terminal until unmounted

@@ -2339,6 +2339,40 @@ class Mounting(unittest.TestCase):
         proc.stdout.close()
         self.assertFalse(os.path.exists(os.path.join(T, 'discs')))
 
+    def foreground(self, path, **env):
+        """A mount in the foreground, as the leader of a process group like in a terminal."""
+        proc = subprocess.Popen([OMNIMOUNT, 'mount', '-f', path], stdout=subprocess.PIPE,
+                                text=True, start_new_session=True,
+                                env=dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs'), **env))
+        self.addCleanup(proc.stdout.close)
+        return proc, proc.stdout.readline().rstrip('\n')
+
+    def test_second_interrupt_ends_a_mount_with_files_open(self):
+        proc, mountpoint = self.foreground(image('mode1.cue'))
+        f = open(os.path.join(mountpoint, 'run.sh'), 'rb')
+        os.killpg(proc.pid, signal.SIGINT)                      # what Ctrl-C does
+        self.assertTrue(wait_until(lambda: not mounted(mountpoint)))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            proc.wait(0.5)
+        self.assertEqual(f.read(), b'#!/bin/sh\necho ok\n')      # still served
+        os.killpg(proc.pid, signal.SIGINT)
+        self.assertEqual(proc.wait(5), 0)
+        with self.assertRaisesRegex(OSError, 'not connected'):  # nobody is left to answer
+            f.close()
+        self.assertFalse(os.path.exists(os.path.join(T, 'discs')))
+
+    def test_server_that_cannot_unmount_still_ends_when_told_to(self):
+        broken = os.path.join(T, 'broken')
+        write(os.path.join(broken, 'fusermount3'), '#!/bin/sh\n[ "$1" = -u ] && exit 1\n'
+              'exec %s "$@"\n' % shutil.which('fusermount3'))
+        os.chmod(os.path.join(broken, 'fusermount3'), 0o755)
+        proc, _ = self.foreground(image('cooked.cue'),
+                                  PATH=broken + os.pathsep + os.environ['PATH'])
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+        self.assertIn('\tdead: ', run('list').stdout)           # the next omnimount clears it
+        self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
+
     def test_failures_are_reported(self):
         for args, message in ((('mount', image('audioonly.cue')), 'no data track'),
                               (('mount', image('mode1.scram')), 'does not look like a CD image'),

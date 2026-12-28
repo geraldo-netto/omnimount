@@ -70,9 +70,13 @@ def _serve(volume, name, mountpoint, status_fd):
     stopping = []
 
     def stop(signum, frame):
-        if not stopping:
-            stopping.append(signum)
-            detach(mountpoint)
+        # The first time the mount is detached, and whoever has files open can
+        # finish.  When that does not work, or on being told again, that is it:
+        # the kernel gives them errors, and the guardian tidies up.
+        again = bool(stopping)
+        stopping.append(signum)
+        if again or not detach(mountpoint):
+            os._exit(0)
 
     for sig in SIGNALS:
         signal.signal(sig, stop)
@@ -96,24 +100,27 @@ def _start(image, name, mountpoint, status_fd, unused):
 
     The caller becomes its guardian, who must go on to _guard() it: from now
     on the signals that would end the guardian are passed on to the server.
-    The server reports to `status_fd` as _serve() describes, and closes the
-    descriptors in `unused`.
+    The server is in a process group of its own, so that Ctrl-C in a terminal
+    reaches it that way only, and counts once.  It reports to `status_fd` as
+    _serve() describes, and closes the descriptors in `unused`.
     """
     sys.stdout.flush()
     sys.stderr.flush()
+    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)       # none may get lost in between
     child = os.fork()
     if child == 0:
         code = 1
         try:
+            os.setpgid(0, 0)
+            for sig in SIGNALS:                     # until it is mounted there is nothing to undo
+                signal.signal(sig, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
             _close(unused)
             code = _serve(image.volume, name, mountpoint, status_fd)
         except BaseException:
             _syslog(traceback.format_exc())
         finally:
             os._exit(code)
-
-    os.close(status_fd)
-    image.source.close()
 
     def forward(signum, frame):
         try:
@@ -123,6 +130,9 @@ def _start(image, name, mountpoint, status_fd, unused):
 
     for sig in SIGNALS:
         signal.signal(sig, forward)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+    os.close(status_fd)
+    image.source.close()
     return child
 
 
