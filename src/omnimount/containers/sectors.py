@@ -46,13 +46,10 @@ def open_readonly(path):
         raise ImageError('cannot open %s: %s' % (path, e.strerror))
 
 
-def header_data_offset(fd, offset=0):
-    """Where the user data starts in a raw sector, read from its header.
-
-    16 for mode 1, 24 for mode 2 (XA), None when there is no sector header.
-    """
-    head = os.pread(fd, 16, offset)
-    if len(head) == 16 and head[:12] == SYNC and head[15] in (1, 2):
+def header_data_offset(head):
+    """Where the user data starts in a raw sector that begins with `head`: 16
+    for mode 1, 24 for mode 2 (XA), None when that is no sector header."""
+    if len(head) >= 16 and head[:12] == SYNC and head[15] in (1, 2):
         return 24 if head[15] == 2 else 16
     return None
 
@@ -189,7 +186,7 @@ class SectorContainer(Container):
             if track.sector_size >= 2352:
                 # The sector header knows better than any index whether the user
                 # data starts after 16 bytes (mode 1) or 24 (mode 2 XA).
-                data_offset = header_data_offset(fd, track.offset) or data_offset
+                data_offset = header_data_offset(os.pread(fd, 16, track.offset)) or data_offset
         except OSError as e:
             os.close(fd)
             raise ImageError('cannot read %s: %s' % (track.file, e.strerror))

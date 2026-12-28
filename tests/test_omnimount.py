@@ -1436,6 +1436,13 @@ class Chd(ContainerCase):
                          '2352 bytes/sector, user data at +24, in hunks of 8 sectors')
         self.check_source(source, ISO['rr'])
 
+    def test_sector_without_a_header_says_nothing(self):
+        sectors = b''.join(b'\x02' * 16 + ISO['plain'][i:i + BLOCK] + bytes(288)
+                           for i in range(0, len(ISO['plain']), BLOCK))
+        write(image('chd/headless.chd'), chd_cd(('MODE1_RAW', 2352, sectors, None)))
+        _, _, source = self.open('chd/headless.chd')
+        self.check_source(source, ISO['plain'])
+
     def test_sectors_without_headers(self):
         _, chosen, source = self.open('chd/cooked.chd')
         self.assertEqual(chosen.kind, 'MODE1/2048')

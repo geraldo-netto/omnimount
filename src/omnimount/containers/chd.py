@@ -39,7 +39,7 @@ import struct
 from ..api import BLOCK, Container, ContainerFormat, ImageError, Track
 from .chdfile import FRAME, MAGIC, SECTOR, Chd
 from .gdi import HighDensityArea
-from .sectors import BoundedSource, user_data_offset
+from .sectors import SYNC, BoundedSource, header_data_offset, user_data_offset
 
 PADDING = 4             # tracks start at a multiple of this many frames
 
@@ -136,9 +136,11 @@ class ChdImage(Container):
                 # The sector header knows better than the track list whether the
                 # user data starts after 16 bytes (mode 1) or 24 (mode 2 XA).
                 data, step = chd.hunk(track.first // chd.per_hunk)
-                mode = data[track.first % chd.per_hunk * step + 15]
-                if mode in (1, 2):
-                    source.data_offset = 24 if mode == 2 else 16
+                at = track.first % chd.per_hunk * step
+                head = data[at:at + 16]
+                if head[:12] == bytes(12):          # the codecs leave the sync pattern out
+                    head = SYNC + head[12:]
+                source.data_offset = header_data_offset(head) or track.data_offset
         except OSError as e:
             source.close()
             raise ImageError('cannot read %s: %s' % (self.path, e.strerror))
