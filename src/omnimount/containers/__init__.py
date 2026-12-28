@@ -29,6 +29,18 @@ FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), GdiFormat(), CdrdaoFo
 SUFFIXES = tuple(sorted(set(suffix for fmt in FORMATS for suffix in fmt.suffixes)))
 
 
+def _claim(real):
+    """(format, canonical image path) of the first format to claim a file, or
+    None.  Nothing but a regular file is an image, and reading a pipe would hang."""
+    if os.path.isfile(real):
+        with listings_remembered():
+            for fmt in FORMATS:
+                key = fmt.claim(real)
+                if key:
+                    return fmt, key
+    return None
+
+
 def identify(path):
     """Return (format, canonical image path) for the file at `path`.
 
@@ -36,13 +48,7 @@ def identify(path):
     opening it gives a proper error or, for a plain .iso, just works.
     """
     real = os.path.realpath(path)
-    if os.path.isfile(real):        # nothing else is an image, and reading a pipe would hang
-        with listings_remembered():
-            for fmt in FORMATS:
-                key = fmt.claim(real)
-                if key:
-                    return fmt, key
-    return RAW, real
+    return _claim(real) or (RAW, real)
 
 
 def image_of(path):
@@ -53,16 +59,10 @@ def image_of(path):
     but audio on them.  The path is the one identify() gives."""
     try:
         real = os.path.realpath(path)
-        if not real.lower().endswith(SUFFIXES) or not os.path.isfile(real):
-            return None
-        with listings_remembered():
-            for fmt in FORMATS:
-                key = fmt.claim(real)
-                if key:
-                    return key if _has_data(fmt, key) else None
+        claimed = _claim(real) if real.lower().endswith(SUFFIXES) else None
+        return claimed[1] if claimed and _has_data(*claimed) else None
     except Exception:
-        pass
-    return None
+        return None
 
 
 def _has_data(fmt, key):
