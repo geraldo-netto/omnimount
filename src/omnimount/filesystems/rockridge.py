@@ -6,6 +6,7 @@ part of a directory record that ISO 9660 leaves to the system (SUSP)."""
 
 from .fields import long_time, short_time, u32
 
+MAX_ENTRIES = 64 << 10  # bytes of entries read for one record; all of a real one fit in a block
 MAX_TARGET = 4095       # bytes the kernel takes as what a symbolic link points to
 
 
@@ -33,7 +34,7 @@ def detect(rec, blocks):
 def entries(area, skip, blocks):
     """Yield (signature, body) of each system-use entry, following CE links."""
     area = area[skip:]
-    hops = 0
+    left = MAX_ENTRIES
     while area is not None:
         p, more = 0, None
         while p + 4 <= len(area):
@@ -49,8 +50,8 @@ def entries(area, skip, blocks):
                 yield sig, body
             p += ln
         area = None
-        if more and hops < 32 and 0 < more[2] <= (1 << 20):
-            hops += 1
+        if more and 0 < more[2] <= left:
+            left -= more[2]
             area = blocks(more[0], more[2], more[1])
 
 

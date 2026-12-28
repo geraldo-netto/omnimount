@@ -40,7 +40,7 @@ from omnimount.containers.sectors import detect_layout             # noqa: E402
 from omnimount.containers.spans import SpanSource                  # noqa: E402
 from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
-from omnimount.filesystems import iso9660                          # noqa: E402
+from omnimount.filesystems import iso9660, rockridge               # noqa: E402
 from omnimount.filesystems.highsierra import HighSierra            # noqa: E402
 from omnimount.fuse import FuseServer                              # noqa: E402
 from omnimount.filesystems.iso9660 import Iso9660                  # noqa: E402
@@ -2083,13 +2083,27 @@ class Iso9660Volumes(unittest.TestCase):
     def test_name_longer_than_the_kernel_takes(self):
         for text, expected in (
                 (b'n' * 1000, b'n' * 1000), (b'n' * 1001, b'n' * 1000),
-                (b'n' * 100000, b'n' * 1000), (b'n' * 999 + 'ü'.encode() * 9, b'n' * 999),
+                (b'n' * 50000, b'n' * 1000), (b'n' * 999 + 'ü'.encode() * 9, b'n' * 999),
                 (b'n' * 998 + 'ü'.encode() * 9, b'n' * 998 + 'ü'.encode()),
                 (b'\xbf' * 1100, b'\xbf' * 1000)):
             entries = b''.join(
                 struct.pack('<2sBBB', b'NM', 5 + len(text[at:at + 250]), 1, 0) + text[at:at + 250]
                 for at in range(0, len(text), 250))
             self.assertEqual(self.rock_ridge_file(entries).name, expected)
+
+    def test_entries_that_go_on_and_on(self):
+        def link(size):
+            return struct.pack('<2sBB6I', b'CE', 28, 1, 7, 0, 0, 0, size, 0)
+
+        for size, expected in ((100, 655), (2048, 32), (65536, 1), (65537, 0), (1 << 20, 0)):
+            asked = []
+
+            def blocks(lba, length, offset):
+                asked.append(length)
+                return link(size).ljust(length, b'\0')     # which leads back to itself
+
+            self.assertEqual(list(rockridge.entries(link(size), 0, blocks)), [])
+            self.assertEqual(asked, [size] * expected)
 
     def test_link_target_the_kernel_would_not_take(self):
         mode = struct.pack('<2sBB4sI24x', b'PX', 36, 1, struct.pack('<I', 0o120777), 0)
