@@ -179,6 +179,16 @@ genisoimage`). The tests that really mount are skipped where `fusermount3` or
 The CHD images in `tests/fixtures` were made by `chdman`, MAME's own tool, so
 that the reader is held to what that really writes.
 
+`tests/test_fuzz.py` tries damaged images of every format, reads at and beyond
+every limit, odd requests from the kernel, and strange names. It is part of the
+run above with the same few thousand cases each time. To look for new trouble,
+give it more time and it makes up new ones, here for a minute per test:
+
+    OMNIMOUNT_FUZZ=60 python3 tests/test_fuzz.py
+
+A failure states the number of its case; `OMNIMOUNT_FUZZ_CASE=<number>` along
+with the name of the test runs just that one again.
+
 ## Licence
 
 Copyright (C) 2026 Geraldo Netto

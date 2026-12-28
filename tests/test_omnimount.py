@@ -181,6 +181,8 @@ def setUpModule():
 def tearDownModule():
     if T:
         shutil.rmtree(T, ignore_errors=True)
+    ISO.clear()
+    del LAYOUTS[:]
 
 
 def image(name):
@@ -577,8 +579,9 @@ def two_sessions():
         genisoimage('first', 'simple', '-R', '-V', 'FIRST')
         genisoimage('later', 'added', '-R', '-V', 'LATER', '-M', os.path.join(T, 'first.iso'),
                     '-C', '0,%d' % (len(ISO['first']) // BLOCK + 11400))
-        for tree in ('simple', 'added'):
-            shutil.copytree(os.path.join(T, tree), os.path.join(T, 'both'), dirs_exist_ok=True)
+        shutil.copytree(os.path.join(T, 'simple'), os.path.join(T, 'both'))
+        for name in os.listdir(os.path.join(T, 'added')):
+            shutil.move(os.path.join(T, 'added', name), os.path.join(T, 'both', name))
     return ISO['first'], len(ISO['first']) // BLOCK + 11400, ISO['later']
 
 
