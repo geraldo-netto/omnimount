@@ -2199,6 +2199,19 @@ class Mounting(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.servers(image('cooked.cue'))))
         self.assertTrue(os.path.isdir(mountpoint))
 
+    def test_mount_root_of_the_users_own_is_kept(self):
+        discs = os.path.join(T, 'discs')
+        os.makedirs(discs)
+        self.addCleanup(shutil.rmtree, discs, ignore_errors=True)
+        self.mount(image('cooked.cue'))
+        self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
+        self.assertTrue(wait_until(lambda: not self.servers(image('cooked.cue'))))
+        self.assertEqual(os.listdir(discs), [])
+        self.mount(image('cooked.cue'))                     # and now cleared away by a sweep
+        self.kill(image('cooked.cue'))
+        self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
+        self.assertEqual(os.listdir(discs), [])
+
     def test_server_that_stopped_answering_holds_nobody_up(self):
         self.mount(image('mode1.cue'))
         server = max(self.servers(image('mode1.cue')))

@@ -13,7 +13,7 @@ import time
 from .api import ImageError
 from .mounts import lazy_unmount, mount_table, mounted_images, probe
 
-MARK = 'user.omnimount'   # extended attribute on the mount points made here
+MARK = 'user.omnimount'   # extended attribute on the folders made here
 LOCK_WITHIN = 10.0        # seconds to wait for another omnimount to finish
 
 
@@ -58,7 +58,7 @@ def sweep():
                     pass
     except OSError:
         return stuck
-    if removed:
+    if removed and _marked(root):
         _rmdir_quietly(root)
     return stuck
 
@@ -146,9 +146,10 @@ class _MadeHere:
 class MountPoint:
     """The folder an image is mounted on, and whether it is omnimount's to remove."""
 
-    def __init__(self, path, made_here=False):
+    def __init__(self, path, made_here=False, root=None):
         self.path = path
         self.folder = _MadeHere(path) if made_here else None    # None: it is the user's own
+        self.root = root                    # the _MadeHere around it, when it was made for it
 
     @classmethod
     def given(cls, path):
@@ -164,8 +165,11 @@ class MountPoint:
     def pick(cls, key, suffix=''):
         """Create ~/Discs/<image name><suffix>, or take it when it is there and
         empty.  Call with the Lock held."""
-        root = mount_root()
-        os.makedirs(root, exist_ok=True)
+        root, root_made = mount_root(), None
+        if not os.path.isdir(root):
+            os.makedirs(root)
+            _mark(root)                     # for whoever is the last to leave it
+            root_made = _MadeHere(root)
         base = (os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc') + suffix
         taken = set(mountpoint for mountpoint, _, _, _ in mount_table())
         for n in range(1, 100):
@@ -179,9 +183,9 @@ class MountPoint:
                 except OSError:
                     continue
                 # A leftover of ours carries the mark; without it, it is the user's.
-                return cls(path, _marked(path))
+                return cls(path, _marked(path), root_made)
             _mark(path)
-            return cls(path, True)
+            return cls(path, True, root_made)
         raise ImageError('no free mount point under %s' % root)
 
     def tidy(self):
@@ -195,4 +199,7 @@ class MountPoint:
             lazy_unmount(self.path)
         if self.folder and not any(self.path == path for path, _, _, _ in mount_table()):
             self.folder.remove(tries=30)
-            _rmdir_quietly(os.path.dirname(self.path))
+            if self.root:
+                self.root.remove()
+            elif _marked(os.path.dirname(self.path)):
+                _rmdir_quietly(os.path.dirname(self.path))
