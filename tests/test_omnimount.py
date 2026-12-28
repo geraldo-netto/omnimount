@@ -1361,6 +1361,16 @@ class Cso(ContainerCase):
                 source.read(block * BLOCK, BLOCK)
         source.close()
 
+    def test_blocks_too_large_to_be_true(self):
+        iso = ISO['plain'] + bytes((16 << 20) + 1 - len(ISO['plain']))
+        write(image('huge.cso'), cso_bytes(iso, block=16 << 20))
+        _, _, source = self.open('huge.cso')
+        self.assertEqual(source.read(16 * BLOCK, BLOCK), iso[16 * BLOCK:17 * BLOCK])
+        source.close()
+        write(image('huge.cso'), cso_bytes(iso, block=(16 << 20) + 1))
+        with self.assertRaisesRegex(ImageError, 'is damaged'):
+            open_image(image('huge.cso'))
+
     def test_index_that_ends_with_the_file(self):
         data = cso_bytes(ISO['plain'])
         whole = 24 + 4 * (len(ISO['plain']) // BLOCK + 1)

@@ -30,6 +30,7 @@ from .sectors import BoundedSource, open_readonly
 
 MAGIC = b'CISO'
 HEADER = struct.Struct('<4sIQIBB2x')
+MAX_BLOCK = 16 << 20        # no block is larger; most images have them of 2 KiB
 STORED = 0x80000000         # in an index value: the block is not compressed
 
 
@@ -45,7 +46,7 @@ def _header(fd, path):
     _, _, size, block_size, version, shift = HEADER.unpack(head)
     if version > 1:
         raise ImageError('%s is a version %d CSO image; only version 1 is read' % (name, version))
-    if not block_size or not size or shift > 31:
+    if not 0 < block_size <= MAX_BLOCK or not size or shift > 31:
         raise ImageError('%s is damaged' % name)
     return size, block_size, shift
 
