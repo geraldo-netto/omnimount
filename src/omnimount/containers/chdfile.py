@@ -240,21 +240,27 @@ class Chd:
         kinds = bytearray(count)
         n = last = 0
         while n < count:
-            entry = table[peek(8)]
-            skip(entry & 31)
-            kind = entry >> 5
-            if kind == REPEAT_FEW:
-                run = 3 + read_symbol(bits, table, 8)
-            elif kind == REPEAT_MANY:
-                run = 3 + 16 + (read_symbol(bits, table, 8) << 4)
-                run += read_symbol(bits, table, 8)
-            else:
-                last = kinds[n] = kind
-                n += 1
-                continue
-            run = min(run, count - n)
-            kinds[n:n + run] = bytes([last]) * run
-            n += run
+            if bits.overran():      # zeros without end follow: do not take them for hunks
+                raise Damaged('it is cut short')
+            stop = min(n + 65536, count)
+            while n < stop:
+                entry = table[peek(8)]
+                skip(entry & 31)
+                kind = entry >> 5
+                if kind == REPEAT_FEW:
+                    run = 3 + read_symbol(bits, table, 8)
+                elif kind == REPEAT_MANY:
+                    run = 3 + 16 + (read_symbol(bits, table, 8) << 4)
+                    run += read_symbol(bits, table, 8)
+                else:
+                    last = kinds[n] = kind
+                    n += 1
+                    continue
+                run = min(run, count - n)
+                kinds[n:n + run] = bytes([last]) * run
+                n += run
+        if bits.overran():
+            raise Damaged('it is cut short')
 
         # ...then where each is and how long.
         offsets = array('Q', bytes(8 * count))

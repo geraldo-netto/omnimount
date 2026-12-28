@@ -1786,6 +1786,16 @@ class Chd(ContainerCase):
         self.assertEqual(held._unpacking, {})       # nothing is left to wait for
         return results
 
+    def test_map_that_ends_long_before_the_hunks_do(self):
+        with open(fixture('dvd.chd'), 'rb') as f:
+            data = bytearray(f.read().ljust(50000, b'\0'))
+        struct.pack_into('>Q', data, 32, len(data) * 800 * 4096)    # the size it says it has
+        write(image('endless.chd'), bytes(data))
+        start = time.monotonic()
+        with self.assertRaisesRegex(ImageError, 'map of the image is damaged .it is cut short'):
+            open_image(image('endless.chd'))
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_hunk_wanted_by_several_threads_is_unpacked_once(self):
         _, _, source = self.open('chd/dvd.chd')
         held, release = source.chd, threading.Event()
