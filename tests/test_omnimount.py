@@ -2307,7 +2307,9 @@ class Mounting(unittest.TestCase):
 
     def tearDown(self):
         for line in run('list').stdout.splitlines():
-            subprocess.run(['fusermount3', '-u', '-z', line.split('\t')[1]])
+            mountpoint = line.split('\t')[1]
+            if mountpoint.startswith(T + os.sep):       # the others are the user's own
+                subprocess.run(['fusermount3', '-u', '-z', mountpoint])
 
     def mount(self, *args):
         result = run('mount', *args)
