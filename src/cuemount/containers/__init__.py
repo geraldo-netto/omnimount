@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Image formats.  To support a new one, implement cuemount.api.ContainerFormat
 in a module here and add it to FORMATS."""
 
@@ -7,6 +10,7 @@ from ..api import ImageError
 from .ccd import CloneCdFormat
 from .cue import CueSheetFormat
 from .gdi import GdiFormat
+from .indexed import listings_remembered
 from .mds import MdsFormat
 from .nrg import NeroFormat
 from .raw import RawImageFormat
@@ -31,10 +35,11 @@ def identify(path):
     """
     real = os.path.realpath(path)
     if os.path.isfile(real):        # nothing else is an image, and reading a pipe would hang
-        for fmt in FORMATS:
-            key = fmt.claim(real)
-            if key:
-                return fmt, key
+        with listings_remembered():
+            for fmt in FORMATS:
+                key = fmt.claim(real)
+                if key:
+                    return fmt, key
     return RAW, real
 
 
@@ -48,10 +53,11 @@ def image_of(path):
         real = os.path.realpath(path)
         if not real.lower().endswith(SUFFIXES) or not os.path.isfile(real):
             return None
-        for fmt in FORMATS:
-            key = fmt.claim(real)
-            if key:
-                return key if _has_data(fmt, key) else None
+        with listings_remembered():
+            for fmt in FORMATS:
+                key = fmt.claim(real)
+                if key:
+                    return key if _has_data(fmt, key) else None
     except Exception:
         pass
     return None

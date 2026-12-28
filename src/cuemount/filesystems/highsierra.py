@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """High Sierra: the 1986 format that ISO 9660 was made from, found on early CD-ROMs.
 
 The structures are those of ISO 9660 with a few fields elsewhere: volume

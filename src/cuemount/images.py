@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Opening an image: picks the container format, the track and the filesystem."""
 
 import os

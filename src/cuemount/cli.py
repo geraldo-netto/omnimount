@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """The `cuemount` command."""
 
 import argparse
@@ -14,9 +17,11 @@ from .images import image_key, open_image, track_mounts
 def open_folder(path):
     opener = shutil.which('xdg-open')
     if opener:
-        subprocess.Popen([opener, path], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        # Through a shell that does not wait for it: the opener is then nobody's
+        # child, and no zombie is left to a cuemount that stays in the foreground.
+        subprocess.call(['/bin/sh', '-c', '"$0" "$1" &', opener, path],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def cmd_mount(args):
@@ -24,9 +29,13 @@ def cmd_mount(args):
     image = open_image(args.image, args.track)
     lock = mounting.Lock()      # until it is mounted, so that no two pick the same place
     try:
-        existing = mounting.live_mount(image.name)
+        stuck = mounting.sweep()
+        existing = mounting.mounted_images().get(image.name)
         if existing:
             image.source.close()
+            if existing in stuck:
+                raise ImageError('%s is mounted at %s but does not answer; detach it with: '
+                                 'cuemount unmount -z %s' % (args.image, existing, args.image))
             if args.mountpoint and os.path.realpath(args.mountpoint) != existing:
                 raise ImageError('%s is already mounted at %s' % (args.image, existing))
             mountpoint = existing
@@ -79,12 +88,17 @@ def cmd_unmount(args):
     if mountpoint is None:
         raise ImageError('%s is not mounted by cuemount' % args.target)
     mounting.unmount(mountpoint, args.lazy)
+    with mounting.Lock():       # its guardian removes the mount point, if it is still there
+        mounting.sweep()
     return 0
 
 
 def cmd_list(args):
-    for key, mountpoint in mounting.mounted_images().items():
-        print('%s\t%s' % (key, mountpoint))
+    # image, mount point and, only when something is wrong with it, what
+    notes = {'dead': '\tdead: its server is gone, unmount it',
+             'stuck': '\tnot answering'}
+    for name, mountpoint in mounting.mounted_images().items():
+        print('%s\t%s%s' % (name, mountpoint, notes.get(mounting.probe(mountpoint), '')))
     return 0
 
 

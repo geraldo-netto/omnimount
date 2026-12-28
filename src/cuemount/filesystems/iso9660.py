@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """ISO 9660, with the Joliet and Rock Ridge extensions.
 
 The few places where its predecessor High Sierra differs are class attributes
@@ -269,12 +272,21 @@ class IsoVolume(Volume):
 
     def _load(self, node):
         """Parse a directory once and remember its children."""
+        # Read before taking the lock: on a slow disc that is where the time
+        # goes, and the directories other threads want must not wait for it.
+        blocks = self._read_directory(node)
         with self._lock:
             if node.children is None:
-                self._parse(node)
+                self._parse(node, blocks)
 
-    def _parse(self, node):
-        """Read every record of a directory.  Call with the lock held."""
+    def _read_directory(self, node):
+        return [self._blocks(lba, min(length, MAX_DIR_BYTES)) for lba, length in node.extents]
+
+    def _parse(self, node, blocks=None):
+        """Take in every record of a directory, whose contents are `blocks`
+        (read here when not given).  Call with the lock held."""
+        if blocks is None:
+            blocks = self._read_directory(node)
         ancestors = set()
         up = node
         while True:
@@ -284,9 +296,9 @@ class IsoVolume(Volume):
             up = self._nodes[up.parent]
 
         children, listing = {}, []
+        repeats = {}             # name that came more than once -> last number given out
         pending = None           # file whose extents continue in the next record
-        for lba, length in node.extents:
-            data = self._blocks(lba, min(length, MAX_DIR_BYTES))
+        for data in blocks:
             p = 0
             while p < len(data):
                 ln = data[p]
@@ -332,10 +344,13 @@ class IsoVolume(Volume):
                 if name in (b'', b'.', b'..'):
                     continue
                 if name in children:
-                    n = 2
-                    while name + b'~%d' % n in children:
+                    # Carrying on from the last number keeps a directory full
+                    # of one name from taking a search for each of them.
+                    n, plain = repeats.get(name, 1), name
+                    while name in children:
                         n += 1
-                    name += b'~%d' % n
+                        name = plain + b'~%d' % n
+                    repeats[plain] = n
 
                 mode = info.get('mode')
                 if mode is not None and stat.S_IFMT(mode) not in FILE_TYPES:
@@ -351,8 +366,7 @@ class IsoVolume(Volume):
                 if stat.S_ISDIR(mode) and extent[0] in ancestors:
                     continue                     # a loop would never end
 
-                child = IsoNode(self._next_ino, node.ino, name, mode)
-                self._next_ino += 1
+                child = IsoNode(self._next_ino + len(listing), node.ino, name, mode)
                 child.mtime = info['mtime']
                 child.extents = [extent]
                 child.size = extent[1]
@@ -363,9 +377,14 @@ class IsoVolume(Volume):
                     child.nlink = info.get('nlink') or 1
                     if flags & 0x80:
                         pending = child
-                self._nodes[child.ino] = child
                 children[name] = child
                 listing.append(child)
+
+        # Only a directory read to its end takes inode numbers: one that fails
+        # half way is read again later and must not leave its nodes behind.
+        self._next_ino += len(listing)
+        for child in listing:
+            self._nodes[child.ino] = child
 
         if self.rock_ridge and node.ino == ROOT_INO:
             # mkisofs parks over-deep directories in /rr_moved; they are shown
@@ -373,7 +392,10 @@ class IsoVolume(Volume):
             for name in (b'rr_moved', b'.rr_moved'):
                 lot = children.get(name)
                 if lot is not None and lot.is_dir:
-                    self._parse(lot)
+                    try:
+                        self._parse(lot)
+                    except OSError:
+                        continue                 # unreadable: leave it to be seen
                     if not lot.children:
                         del children[name]
                         listing.remove(lot)

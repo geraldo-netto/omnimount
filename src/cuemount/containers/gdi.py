@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Dreamcast GD-ROM dumps: a .gdi text index naming one file per track.
 
     3                               number of tracks
@@ -16,7 +19,7 @@ import os
 import re
 
 from ..api import ImageError
-from .indexed import IndexFormat, find_data_file, peek_text, read_text
+from .indexed import IndexFormat, find_data_file, names_in, peek_text, read_text
 from .sectors import SectorContainer, SectorTrack, SpanSource, default_data_offset
 
 HIGH_DENSITY = 45000
@@ -62,11 +65,8 @@ class GdiFormat(IndexFormat):
     def indexes_near(self, path):
         # Track files are called track01.bin and so on, whatever the index is called.
         folder = os.path.dirname(path)
-        try:
-            return [os.path.join(folder, name) for name in sorted(os.listdir(folder))
-                    if name.lower().endswith(self.index_suffix)]
-        except OSError:
-            return []
+        return sorted(os.path.join(folder, name) for lower, name in names_in(folder)
+                      if lower.endswith(self.index_suffix))
 
     def parse(self, path):
         tracks = []

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Tests for cuemount.
 
     python3 -m unittest discover -s tests -v
@@ -9,6 +12,7 @@ the last group mounts for real through the command line (needs fusermount3).
 """
 
 import calendar
+import errno
 import hashlib
 import os
 import shutil
@@ -18,17 +22,20 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 
-from cuemount import containers, filesystems                      # noqa: E402
+from cuemount import containers, filesystems, fuse                # noqa: E402
 from cuemount.containers.sectors import SpanSource                # noqa: E402
 from cuemount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
 from cuemount.filesystems.highsierra import HighSierra            # noqa: E402
+from cuemount.fuse import FuseServer                              # noqa: E402
 from cuemount.filesystems.iso9660 import Iso9660                  # noqa: E402
 from cuemount.images import image_key, open_image, select_track   # noqa: E402
 
@@ -429,6 +436,13 @@ class AwkwardImages(ContainerCase):
                                ('odd/data/sub.bin', 'odd/data/sub.bin')):
             self.assertEqual(image_key(image(name)), image(expected), name)
             self.assertEqual(containers.image_of(image(name)), image(expected), name)
+
+    def test_folder_is_listed_once_however_many_formats_look(self):
+        for name in ('audio.bin', 'mode1.bin', 'gd/stray.bin'):     # nobody's, a cue's, nobody's
+            with mock.patch('os.listdir', wraps=os.listdir) as listdir:
+                containers.image_of(image(name))
+            self.assertEqual([call[0][0] for call in listdir.call_args_list],
+                             [os.path.dirname(image(name))], name)
 
     def test_audio_only_images_are_not_offered(self):
         self.assertIsNone(containers.image_of(image('odd/album.cue')))
@@ -900,6 +914,94 @@ class Iso9660Volumes(unittest.TestCase):
         self.assertEqual(self.volume('session2', address=0).base, 12000)
         self.assertEqual(self.volume('session2', address=600).base, 12000)
 
+    def test_directory_that_fails_half_way_leaves_nothing_behind(self):
+        class Flaky(MemorySource):
+            broken = False
+
+            def read(self, pos, size):
+                if self.broken and size < BLOCK:    # as the rest of a long name is read
+                    raise OSError(errno.EIO, 'unreadable')
+                return MemorySource.read(self, pos, size)
+
+        source = Flaky(ISO['rr'])
+        volume = Iso9660().open(source, track())
+        root = volume.node(ROOT_INO)
+        source.broken = True
+        for attempt in range(3):
+            with self.assertRaises(OSError):
+                volume.children(root)
+            self.assertEqual(volume.node_count(), 1)        # still only the root
+        source.broken = False
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'rich')))
+
+    def directory_of(self, names):
+        """The plain image with its folder "sub" replaced by one holding
+        empty files called `names` (as they are on the disc)."""
+        iso = bytearray(ISO['plain'])
+        blocks, block = [], b''
+        for name in names:
+            rec = bytearray(33 + len(name) + (1 - len(name) % 2))
+            rec[0], rec[32], rec[33:33 + len(name)] = len(rec), len(name), name
+            rec[18:25] = bytes([100, 1, 1, 0, 0, 0, 0])
+            if len(block) + len(rec) > BLOCK:
+                blocks.append(block.ljust(BLOCK, b'\0'))
+                block = b''
+            block += bytes(rec)
+        data = b''.join(blocks) + block.ljust(BLOCK, b'\0')
+        p = struct.unpack_from('<I', iso, 16 * BLOCK + 158)[0] * BLOCK      # the root directory
+        while not iso[p + 33:p + 33 + iso[p + 32]].startswith(b'SUB'):
+            p += iso[p]
+        struct.pack_into('<I', iso, p + 2, len(iso) // BLOCK)
+        struct.pack_into('<I', iso, p + 10, len(data))
+        volume = Iso9660().open(MemorySource(bytes(iso) + data), track())
+        return volume, volume.lookup(volume.node(ROOT_INO), b'sub')
+
+    def test_names_that_repeat_are_told_apart(self):
+        volume, sub = self.directory_of([b'A.TXT;1', b'A.TXT;1', b'A.TXT~2;1', b'B;1', b'A.TXT;1'])
+        self.assertEqual([n.name for n in volume.children(sub)],
+                         [b'a.txt', b'a.txt~2', b'a.txt~2~2', b'b', b'a.txt~3'])
+
+    def test_one_name_many_times_does_not_take_forever(self):
+        count = 15000           # took a search per name: 10 s on a fast machine, then 4 times
+        volume, sub = self.directory_of([b'SAME.TXT;1'] * count)     # that for twice as many
+        started = time.time()
+        names = [n.name for n in volume.children(sub)]
+        self.assertLess(time.time() - started, 5)
+        self.assertEqual(names[:3] + names[-1:],
+                         [b'same.txt', b'same.txt~2', b'same.txt~3', b'same.txt~%d' % count])
+        self.assertEqual(len(set(names)), count)
+
+    def test_slow_directory_does_not_keep_the_others_waiting(self):
+        reading, release = threading.Event(), threading.Event()
+
+        class Slow(MemorySource):
+            slow_at = None
+
+            def read(self, pos, size):
+                if pos == self.slow_at:
+                    reading.set()
+                    release.wait(60)        # far longer than the other is given below
+                return MemorySource.read(self, pos, size)
+
+        source = Slow(ISO['rr'])
+        volume = Iso9660().open(source, track())
+        root = volume.node(ROOT_INO)
+        slow, other = volume.lookup(root, b'big'), volume.lookup(root, b'Dir With Spaces')
+        source.slow_at = slow.extents[0][0] * BLOCK
+        first = threading.Thread(target=volume.children, args=(slow,))
+        second = threading.Thread(target=volume.children, args=(other,))
+        first.start()
+        try:
+            self.assertTrue(reading.wait(10))       # the first is in the middle of its read
+            second.start()
+            second.join(10)
+            self.assertFalse(second.is_alive())
+            self.assertEqual(len(volume.children(other)), 1)
+        finally:
+            release.set()
+            first.join(10)
+        self.assertEqual(len(volume.children(slow)), 43)
+
     def test_other_block_sizes_are_refused(self):
         iso = bytearray(ISO['plain'])
         struct.pack_into('<H', iso, 16 * BLOCK + 128, 512)
@@ -1092,6 +1194,16 @@ def mounted(path):
         return any(line.split(' ')[4] == path for line in f)
 
 
+def marks_stick():
+    """Whether the folder the tests run in takes the mark cuemount puts on the
+    mount points it makes (not every filesystem keeps extended attributes)."""
+    try:
+        os.setxattr(T, 'user.cuemount-test', b'1')
+        return True
+    except OSError:
+        return False
+
+
 def wait_until(condition, seconds=5):
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -1181,6 +1293,57 @@ class Mounting(unittest.TestCase):
         self.assertTrue(mounted(mountpoint))
         self.assertTrue(os.path.exists(os.path.join(mountpoint, 'run.sh')))
 
+    def kill(self, path):
+        """End the guardian and then the server of a mount, as a crash would."""
+        for pid in sorted(self.servers(path)):
+            os.kill(pid, signal.SIGKILL)
+        self.assertTrue(wait_until(lambda: not self.servers(path)))
+
+    def test_what_killed_processes_leave_behind_is_swept(self):
+        if not marks_stick():
+            self.skipTest('no extended attributes here')
+        discs = os.path.join(T, 'discs')
+        dead = self.mount(image('mode1.cue'))
+        self.kill(image('mode1.cue'))
+        self.assertEqual(run('list').stdout.split('\t')[1:],    # nobody is left to tidy up
+                         [dead, 'dead: its server is gone, unmount it\n'])
+        with self.assertRaises(OSError):
+            os.listdir(dead)
+
+        alive = self.mount(image('cooked.cue'))                 # the next mount does it
+        self.assertEqual(run('list').stdout, '%s\t%s\n' % (image('cooked.cue'), alive))
+        self.assertEqual(os.listdir(discs), ['cooked'])
+
+        self.kill(image('cooked.cue'))                          # and so does unmounting
+        self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
+        self.assertFalse(os.path.exists(discs))
+
+    def test_sweeping_spares_what_cuemount_did_not_make(self):
+        discs = os.path.join(T, 'discs')
+        own = os.path.join(discs, 'my own folder')
+        os.makedirs(own)
+        try:
+            mountpoint = self.mount(image('cooked.cue'))
+            self.assertEqual(run('unmount', mountpoint).returncode, 0)
+            self.assertTrue(wait_until(lambda: os.listdir(discs) == ['my own folder']))
+        finally:
+            os.rmdir(own)
+            os.rmdir(discs)
+
+    def test_server_that_stopped_answering_holds_nobody_up(self):
+        self.mount(image('mode1.cue'))
+        server = max(self.servers(image('mode1.cue')))
+        os.kill(server, signal.SIGSTOP)
+        try:
+            again = run('mount', image('mode1.cue'), timeout=30)
+            self.assertEqual(again.returncode, 1)
+            self.assertIn('does not answer', again.stderr)
+            self.assertTrue(run('list', timeout=30).stdout.endswith('\tnot answering\n'))
+            other = run('mount', image('cooked.cue'), timeout=30)
+            self.assertEqual(other.stdout, os.path.join(T, 'discs', 'cooked') + '\n', other.stderr)
+        finally:
+            os.kill(server, signal.SIGCONT)
+
     def test_mounting_twice_at_once_gives_one_mount(self):
         env = dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs'))
         procs = [subprocess.Popen([CUEMOUNT, 'mount', image('cooked.cue')], env=env,
@@ -1226,11 +1389,21 @@ class Mounting(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'relative discs'))))
 
     def test_foreground_mount_ends_with_the_unmount(self):
-        env = dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs'))
-        proc = subprocess.Popen([CUEMOUNT, 'mount', '-f', image('cooked.cue')], env=env,
-                                stdout=subprocess.PIPE, text=True)
+        opened = os.path.join(T, 'opened')                      # a stand-in for xdg-open
+        write(os.path.join(T, 'bin/xdg-open'), '#!/bin/sh\necho "$1" > "%s"\n' % opened)
+        os.chmod(os.path.join(T, 'bin/xdg-open'), 0o755)
+        env = dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs'),
+                   PATH=os.path.join(T, 'bin') + os.pathsep + os.environ['PATH'])
+        proc = subprocess.Popen([CUEMOUNT, 'mount', '-f', '--open', image('cooked.cue')],
+                                env=env, stdout=subprocess.PIPE, text=True)
         mountpoint = proc.stdout.readline().strip()            # printed once it is mounted
         self.assertTrue(os.path.exists(os.path.join(mountpoint, 'readme.txt')))
+        self.assertTrue(wait_until(lambda: os.path.exists(opened)))
+        with open(opened) as f:
+            self.assertEqual(f.read(), mountpoint + '\n')
+        states = subprocess.run(['ps', '-o', 'stat=', '--ppid', str(proc.pid)],
+                                capture_output=True, text=True).stdout.split()
+        self.assertFalse([state for state in states if state.startswith('Z')])   # no zombie
         self.assertEqual(run('unmount', mountpoint).returncode, 0)
         self.assertEqual(proc.wait(timeout=10), 0)
         proc.stdout.close()
@@ -1245,6 +1418,38 @@ class Mounting(unittest.TestCase):
             self.assertEqual(result.returncode, 1, args)
             self.assertIn(message, result.stderr)
         self.assertFalse(os.path.exists(os.path.join(T, 'discs')))
+
+
+# --------------------------------------------------------------------------
+# What the kernel is told when it introduces itself
+# --------------------------------------------------------------------------
+
+class Protocol(unittest.TestCase):
+
+    def init(self, flags):
+        server = FuseServer(None, -1)
+        reply = server.op_init(0, struct.pack('<IIII', 7, 40, 131072, flags))
+        self.assertEqual(len(reply), 64)
+        return server, struct.unpack_from('<IIII', reply)
+
+    def test_opening_is_left_to_a_kernel_that_can_do_without(self):
+        able = fuse.FUSE_NO_OPEN_SUPPORT | fuse.FUSE_NO_OPENDIR_SUPPORT
+        server, _ = self.init(able | fuse.FUSE_DO_READDIRPLUS)
+        for opcode in (fuse.OPEN, fuse.RELEASE, fuse.OPENDIR, fuse.RELEASEDIR, fuse.FLUSH):
+            self.assertNotIn(opcode, server.handlers)
+        server, _ = self.init(fuse.FUSE_NO_OPEN_SUPPORT)        # before Linux 5.1
+        self.assertNotIn(fuse.OPEN, server.handlers)
+        self.assertIn(fuse.OPENDIR, server.handlers)
+        server, _ = self.init(0)                                # before Linux 3.14
+        for opcode in (fuse.OPEN, fuse.RELEASE, fuse.OPENDIR, fuse.RELEASEDIR):
+            self.assertIn(opcode, server.handlers)
+
+    def test_only_what_the_kernel_offers_is_asked_for(self):
+        _, (major, minor, readahead, flags) = self.init(0xffffffff)
+        self.assertEqual((major, minor, readahead), (7, fuse.PROTO_MINOR, 131072))
+        self.assertTrue(flags & fuse.FUSE_DO_READDIRPLUS)
+        self.assertFalse(flags & (1 << 14))                     # READDIRPLUS_AUTO
+        self.assertEqual(self.init(0)[1][3], 0)
 
 
 # --------------------------------------------------------------------------

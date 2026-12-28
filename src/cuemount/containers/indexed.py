@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Formats made of an index file that names the data files (.cue, .ccd, .mds ...).
 
 Such a format only has to say how its index is parsed; recognising the index,
@@ -6,7 +9,9 @@ for all of them.
 """
 
 import os
+import threading
 from abc import abstractmethod
+from contextlib import contextmanager
 
 from ..api import ContainerFormat, ImageError
 from .sectors import SectorContainer
@@ -53,16 +58,42 @@ def frames(minutes, seconds, frame):
     return (int(minutes) * 60 + int(seconds)) * 75 + int(frame)
 
 
+_remembered = threading.local()
+
+
+@contextmanager
+def listings_remembered():
+    """While this is in force a folder is listed once, however many formats
+    ask what is in it: each of them looks beside a file for its index."""
+    _remembered.folders = {}
+    try:
+        yield
+    finally:
+        _remembered.folders = None
+
+
+def names_in(folder):
+    """The names in `folder`, with each in lower case: (lower, name) pairs.
+    Empty when the folder cannot be read."""
+    known = getattr(_remembered, 'folders', None)
+    if known is not None and folder in known:
+        return known[folder]
+    try:
+        names = tuple((name.lower(), name) for name in os.listdir(folder))
+    except OSError:
+        names = ()
+    if known is not None:
+        known[folder] = names
+    return names
+
+
 def _descend(folder, steps):
     """The existing path that `steps` lead to from `folder`, each taken
     whatever its case, or None."""
     for step in steps:
         path = os.path.join(folder, step)
         if not os.path.exists(path):
-            try:
-                same = [entry for entry in os.listdir(folder) if entry.lower() == step.lower()]
-            except OSError:
-                return None
+            same = [name for lower, name in names_in(folder) if lower == step.lower()]
             if not same:
                 return None
             path = os.path.join(folder, same[0])
@@ -119,13 +150,9 @@ class IndexFormat(ContainerFormat):
         as "Game.cue" for "game (track 2).bin".  The closest name comes first."""
         folder, base = os.path.split(path)
         stem = os.path.splitext(base)[0].lower()
-        try:
-            names = os.listdir(folder)
-        except OSError:
-            return []
         suffix = self.index_suffix
-        near = [name for name in names if name.lower().endswith(suffix)
-                and stem.startswith(name.lower()[:-len(suffix)])]
+        near = [name for lower, name in names_in(folder)
+                if lower.endswith(suffix) and stem.startswith(lower[:-len(suffix)])]
         near.sort(key=lambda name: (-len(name), name))
         return [os.path.join(folder, name) for name in near]
 

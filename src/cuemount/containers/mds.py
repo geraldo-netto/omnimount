@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Alcohol 120%: a binary .mds index beside an .mdf of sectors.
 
 Layout as read by libmirage (all numbers little-endian):

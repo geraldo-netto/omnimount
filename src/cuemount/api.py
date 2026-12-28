@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """The contracts between the layers of cuemount.
 
 Mounting an image is a chain of three translations.  Each step sits behind one

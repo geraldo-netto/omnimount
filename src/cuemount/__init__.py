@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """cuemount - mount disc images read-only, without converting them.
 
 A raw CD image stores 2352 bytes per sector (sync + header + 2048 bytes of user

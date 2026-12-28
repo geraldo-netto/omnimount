@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
 # Install (or with --uninstall, remove) cuemount and its Nemo extension for the
 # current user.  Nemo only loads extensions at startup: run `nemo -q` afterwards
 # and open a new file manager window.
@@ -30,6 +33,10 @@ cp -r "$here/src/cuemount" "$build/cuemount"
 find "$build" -name __pycache__ -prune -exec rm -rf {} +
 # Our own entry point: the one zipapp generates would drop the exit status.
 printf 'import sys\nfrom cuemount.cli import main\nsys.exit(main())\n' > "$build/__main__.py"
+# Python keeps no compiled copy of what it loads from a zip and would compile
+# everything again on every run, so the compiled files go in beside the
+# sources.  Another Python version ignores them and uses the sources.
+python3 -m compileall -q -b "$build" >/dev/null || true
 python3 -m zipapp "$build" -p '/usr/bin/env python3' -o "$bin_dir/.cuemount.new"
 mv -f "$bin_dir/.cuemount.new" "$bin_dir/cuemount"     # replace in one step
 

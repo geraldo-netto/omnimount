@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """A bare image file with no index beside it (.bin, .img, .iso, .mdf ...).
 
 Treated as a single data track starting at the beginning of the file, with the

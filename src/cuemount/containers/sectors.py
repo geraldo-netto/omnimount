@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Tracks stored as a plain run of fixed-size sectors in a file.
 
 Shared by every format whose data file is uncompressed (.bin, .img, .iso):

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """cdrdao: a .toc text file describing each track and the data file it is in.
 
     CD_ROM

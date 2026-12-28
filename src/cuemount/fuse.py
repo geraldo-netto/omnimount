@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Presents a cuemount.api.Volume as a mounted directory.
 
 Speaks the FUSE kernel protocol directly on /dev/fuse, so no FUSE library is
@@ -20,10 +23,11 @@ from .api import BLOCK
 
 FUSE_ASYNC_READ = 1 << 0
 FUSE_DO_READDIRPLUS = 1 << 13
-FUSE_READDIRPLUS_AUTO = 1 << 14
+FUSE_NO_OPEN_SUPPORT = 1 << 17
 FUSE_PARALLEL_DIROPS = 1 << 18
 FUSE_MAX_PAGES = 1 << 22
 FUSE_CACHE_SYMLINKS = 1 << 23
+FUSE_NO_OPENDIR_SUPPORT = 1 << 24
 FOPEN_KEEP_CACHE = 1 << 1
 FOPEN_CACHE_DIR = 1 << 3
 
@@ -52,10 +56,12 @@ class FuseServer:
             READLINK: self.op_readlink, OPEN: self.op_open, READ: self.op_read,
             OPENDIR: self.op_opendir, READDIR: self.op_readdir,
             READDIRPLUS: self.op_readdirplus, STATFS: self.op_statfs,
-            RELEASE: self.op_ok, RELEASEDIR: self.op_ok, FLUSH: self.op_ok,
+            RELEASE: self.op_ok, RELEASEDIR: self.op_ok,
             FSYNC: self.op_ok, FSYNCDIR: self.op_ok, DESTROY: self.op_ok,
             FORGET: self.op_forget, BATCH_FORGET: self.op_forget,
         }
+        # Anything else, FLUSH included, is answered "not implemented"; the
+        # kernel takes that well and does not send the like again.
 
     def serve(self, threads=4):
         for _ in range(threads):
@@ -134,7 +140,20 @@ class FuseServer:
         major, minor, readahead, flags = struct.unpack_from('<IIII', body)
         if major != 7:
             raise FuseError(errno.EPROTO)
-        flags &= (FUSE_ASYNC_READ | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO |
+        # Opening and closing need nothing from here.  A kernel that says it
+        # can do without is told "not implemented" the first time it asks and
+        # then stops asking, which saves two round trips for every file read
+        # (the cache flags it then assumes are the ones op_open would give).
+        # No other request comes before this one is answered, so the table
+        # of handlers can still change.
+        if flags & FUSE_NO_OPEN_SUPPORT:
+            del self.handlers[OPEN], self.handlers[RELEASE]
+        if flags & FUSE_NO_OPENDIR_SUPPORT:
+            del self.handlers[OPENDIR], self.handlers[RELEASEDIR]
+        # Entries always come with their attributes (no READDIRPLUS_AUTO): they
+        # cost nothing to give, and whoever lists a folder to show it asks for
+        # each one's next, in a round trip of its own.
+        flags &= (FUSE_ASYNC_READ | FUSE_DO_READDIRPLUS |
                   FUSE_PARALLEL_DIROPS | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS)
         return struct.pack('<IIIIHHIIHHII24x', 7, min(minor, PROTO_MINOR), readahead,
                            flags, 16, 12, 4096, 1, 256, 0, 0, 0)

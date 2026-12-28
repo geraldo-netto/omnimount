@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Nero: one .nrg file holding the sectors, then a list of chunks describing
 the tracks, then a footer saying where the chunks start.
 

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Cue sheets: a text file naming one or more data files and the tracks in them."""
 
 import os

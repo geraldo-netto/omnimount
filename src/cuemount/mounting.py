@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Mount points and the processes behind them: everything that touches the
 host system's mount machinery (fusermount, /proc/self/mountinfo)."""
 
@@ -12,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections import OrderedDict
@@ -20,6 +24,9 @@ from .api import ImageError
 from .fuse import FuseServer
 
 FSTYPE = 'cuemount'       # shows up as "fuse.cuemount" in /proc/mounts
+MARK = 'user.cuemount'    # extended attribute on the mount points made here
+ANSWER_WITHIN = 2.0       # seconds a mounted filesystem gets to answer
+LOCK_WITHIN = 10.0        # seconds to wait for another cuemount to finish
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -61,30 +68,82 @@ def mounted_images():
     return found
 
 
-def is_dead(mountpoint):
-    """Whether what is mounted there is a FUSE filesystem whose server has gone."""
+def probe(mountpoint):
+    """How what is mounted there is doing: 'alive', 'dead' for a FUSE
+    filesystem whose server has gone, or 'stuck' when no answer comes in time.
+
+    The question is put from a thread of its own, because a server that has
+    stopped answering would otherwise hang whoever asks, for good.
+    """
+    answer = []
+
+    def ask():
+        try:
+            os.stat(mountpoint)
+            answer.append('alive')
+        except OSError as e:
+            answer.append('dead' if e.errno == errno.ENOTCONN else 'alive')
+
+    asking = threading.Thread(target=ask)
+    asking.daemon = True
+    asking.start()
+    asking.join(ANSWER_WITHIN)
+    return answer[0] if answer else 'stuck'
+
+
+def _mark(path):
     try:
-        os.stat(mountpoint)
-    except OSError as e:
-        return e.errno == errno.ENOTCONN
-    return False
+        os.setxattr(path, MARK, b'1')
+    except (OSError, AttributeError):   # not every filesystem can; then nothing is swept
+        pass
 
 
-def live_mount(name):
-    """Where the image is mounted, or None.  A mount whose server has died is
-    detached on the way, so that the image can be mounted afresh."""
-    mountpoint = mounted_images().get(name)
-    if mountpoint and is_dead(mountpoint):
-        lazy_unmount(mountpoint)
-        return None
-    return mountpoint
+def _marked(path):
+    try:
+        os.getxattr(path, MARK, follow_symlinks=False)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+def sweep():
+    """Clear away what killed processes left behind: detach this user's
+    mounts whose server has gone, and remove the empty mount points that
+    pick_mountpoint() made and nothing is mounted on.  Returns the mount
+    points that did not answer.  Call with the Lock held."""
+    stuck = []
+    for mountpoint in list(mounted_images().values()):
+        state = probe(mountpoint)
+        if state == 'dead':
+            lazy_unmount(mountpoint)
+        elif state == 'stuck':
+            stuck.append(mountpoint)
+    root = mount_root()
+    taken = set(mountpoint for mountpoint, _, _, _ in _mounts())
+    removed = False
+    try:
+        for name in os.listdir(root):
+            path = os.path.join(root, name)
+            if path not in taken and _marked(path):
+                try:
+                    os.rmdir(path)              # only works on an empty one
+                    removed = True
+                except OSError:
+                    pass
+    except OSError:
+        return stuck
+    if removed:
+        _rmdir_quietly(root)
+    return stuck
 
 
 class Lock:
     """Held while a mount point is chosen and mounted on, or tidied away, so
     that two cuemount processes neither pick the same one nor remove what the
     other has just picked.  Let go by release(), or when the process ends;
-    processes forked meanwhile do not hold it."""
+    processes forked meanwhile do not hold it.  Whoever cannot get it in
+    reasonable time goes ahead without: a cuemount that hangs must not stop
+    all the others."""
 
     def __init__(self):
         self.fd = None
@@ -95,7 +154,16 @@ class Lock:
         try:
             self.fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
                               0o600)
-            fcntl.lockf(self.fd, fcntl.LOCK_EX)
+            deadline = time.monotonic() + LOCK_WITHIN
+            while True:
+                try:
+                    fcntl.lockf(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as e:
+                    if e.errno not in (errno.EACCES, errno.EAGAIN) or \
+                            time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.02)
         except OSError:
             self.release()          # better to mount without the lock than not at all
 
@@ -158,13 +226,14 @@ def pick_mountpoint(key, suffix=''):
         path = os.path.join(root, base if n == 1 else '%s (%d)' % (base, n))
         try:
             os.mkdir(path)
-            return path, root
         except FileExistsError:
             try:                              # reuse an empty leftover directory
-                if path not in taken and not os.listdir(path):
-                    return path, root
+                if path in taken or os.listdir(path):
+                    continue
             except OSError:
-                pass
+                continue
+        _mark(path)
+        return path, root
     raise ImageError('no free mount point under %s' % root)
 
 
@@ -334,7 +403,7 @@ def _guard(child, mountpoint, created_root):
     for sig in SIGNALS:                     # the pid may soon be someone else's
         signal.signal(sig, signal.SIG_IGN)
     with Lock():
-        if is_dead(mountpoint):
+        if probe(mountpoint) == 'dead':
             lazy_unmount(mountpoint)
         if created_root and not any(mountpoint == m for m, _, _, _ in _mounts()):
             _rmdir_quietly(mountpoint, tries=30)

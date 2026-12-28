@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Nemo extension: mount disc images (CUE/BIN and friends) from the right-click menu.
 
 Adds "Mount Disc Image" / "Unmount Disc Image" to the files of disc images

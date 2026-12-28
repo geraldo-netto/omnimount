@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Geraldo Netto
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """CloneCD: a .ccd index, an .img of raw 2352-byte sectors and a .sub of
 subchannel data (which is not needed for reading files)."""
 
