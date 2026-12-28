@@ -337,6 +337,17 @@ class Containers(ContainerCase):
             self.assertEqual((chosen.kind, chosen.sector_size), ('MODE%d/2448' % mode, 2448))
             self.check_source(source, ISO['rr'])
 
+    def test_cue_names_a_file_without_quotes(self):
+        write(image('un quoted.bin'), raw_sectors(ISO['rr'], 1))
+        for line in ('un quoted.bin BINARY', 'un quoted.bin', '  un quoted.bin   Binary  ',
+                     'UN QUOTED.BIN MOTOROLA ; x', 'un quoted.bin SOMETHING',
+                     '"un quoted.bin" BINARY', '"un quoted.bin"BINARY'):
+            write(image('unquoted.cue'),
+                  'FILE %s\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n' % line)
+            _, chosen, source = self.open('unquoted.cue')
+            self.assertEqual(chosen.file, image('un quoted.bin'), line)
+            source.close()
+
     def test_cue_cooked(self):
         _, _, source = self.open('cooked.cue')
         self.assertEqual(source.layout, '2048 bytes/sector, user data at +0')

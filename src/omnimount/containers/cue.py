@@ -17,6 +17,9 @@ from .gdi import HIGH_DENSITY, GdRom
 from .indexed import IndexFormat, find_data_file, frames, read_text
 from .sectors import SectorContainer, SectorTrack, user_data_offset
 
+# Without quotes a name goes on up to the word for the file's type, if there is one.
+FILE = re.compile(r'\s*FILE\s+(?:"([^"]*)"|(\S.*?)'
+                  r'(?:\s+(?:BINARY|MOTOROLA|AIFF|WAVE|MP3|FLAC)\b.*|\s+\w+)?\s*$)', re.I)
 MODE = re.compile(r'(MODE1|MODE2|CDI)/(2048|2324|2336|2352|2448)$')
 
 
@@ -65,7 +68,7 @@ class CueSheetFormat(IndexFormat):
             if re.match(r'\s*REM\s+HIGH\s*-?\s*DENSITY\s+AREA\s*$', line, re.I):
                 high_density = True
                 continue
-            m = re.match(r'\s*FILE\s+(?:"([^"]*)"|(\S+))', line, re.I)
+            m = FILE.match(line)
             if m:
                 cur_file = find_data_file(path, m.group(1) or m.group(2) or '')
                 continue
