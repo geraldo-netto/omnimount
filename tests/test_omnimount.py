@@ -35,7 +35,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 
 from omnimount import containers, filesystems, fuse                # noqa: E402
-from omnimount.containers import chd, chdcodecs                   # noqa: E402
+from omnimount.containers import chdcodecs, chdfile               # noqa: E402
 from omnimount.containers.sectors import SpanSource, detect_layout  # noqa: E402
 from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
@@ -1376,12 +1376,12 @@ class Chd(ContainerCase):
         self.assertEqual((len(sectors), hashlib.sha256(sectors).hexdigest()), MUSIC)
         source.close()
 
-    @unittest.skipUnless(chd.zstd, 'needs Python 3.14 for Zstandard')
+    @unittest.skipUnless(chdfile.zstd, 'needs Python 3.14 for Zstandard')
     def test_what_chdman_packs_with_zstandard(self):
         self.read_fixture('dvd-zstd.chd', VOLUME)[2].close()
 
     def test_zstandard_without_the_module_for_it(self):
-        with mock.patch.object(chd, 'zstd', None):
+        with mock.patch.object(chdfile, 'zstd', None):
             with self.assertRaisesRegex(ImageError, 'Zstandard, which takes Python 3.14'):
                 open_image(fixture('dvd-zstd.chd'))
 
@@ -1496,7 +1496,7 @@ class Chd(ContainerCase):
         write(image('chd/copies.chd'), chd_bytes(data, size, BLOCK, [(b'DVD ', '')]))
         _, _, source = self.open('chd/copies.chd')
         held = source.chd
-        self.assertEqual(held.hunk_map()[0][1:], bytes([chd.COPY]) * 4)
+        self.assertEqual(held.hunk_map()[0][1:], bytes([chdfile.COPY]) * 4)
         held.hunk_map()[1][2:5] = array('Q', [1, 5, 4])     # a copy, past the end, itself
         for number, said in ((2, 1), (3, 3), (4, 4)):
             with self.assertRaisesRegex(OSError, 'hunk %d of the image cannot be read: it is said '
