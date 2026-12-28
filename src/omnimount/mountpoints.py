@@ -35,7 +35,7 @@ def _marked(path):
 def sweep():
     """Clear away what killed processes left behind: detach this user's
     mounts whose server has gone, and remove the empty mount points that
-    pick_mountpoint() made and nothing is mounted on.  Returns the mount
+    MountPoint.pick() made and nothing is mounted on.  Returns the mount
     points that did not answer.  Call with the Lock held."""
     stuck = []
     for mountpoint in list(mounted_images().values()):
@@ -59,7 +59,7 @@ def sweep():
     except OSError:
         return stuck
     if removed:
-        rmdir_quietly(root)
+        _rmdir_quietly(root)
     return stuck
 
 
@@ -114,32 +114,62 @@ def mount_root():
     return os.path.realpath(os.path.expanduser(root))
 
 
-def pick_mountpoint(key, suffix=''):
-    """Create ~/Discs/<image name><suffix>, or take it when it is there and empty.
-    Returns (path, the root directory), with None for the latter when the folder
-    is not one made here and so must stay.  Call with the Lock held."""
-    root = mount_root()
-    os.makedirs(root, exist_ok=True)
-    base = (os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc') + suffix
-    taken = set(mountpoint for mountpoint, _, _, _ in mount_table())
-    for n in range(1, 100):
-        path = os.path.join(root, base if n == 1 else '%s (%d)' % (base, n))
-        try:
-            os.mkdir(path)
-        except FileExistsError:
+class MountPoint:
+    """The folder an image is mounted on, and whether it is omnimount's to remove."""
+
+    def __init__(self, path, root=None):
+        self.path = path
+        self.root = root        # the folder pick() made it in; None: it is the user's own
+
+    @classmethod
+    def given(cls, path):
+        """The folder the user named, which must be there and empty."""
+        place = os.path.realpath(path)
+        if not os.path.isdir(place):
+            raise ImageError('mount point is not a directory: %s' % path)
+        if os.listdir(place):
+            raise ImageError('mount point is not empty: %s' % path)
+        return cls(place)
+
+    @classmethod
+    def pick(cls, key, suffix=''):
+        """Create ~/Discs/<image name><suffix>, or take it when it is there and
+        empty.  Call with the Lock held."""
+        root = mount_root()
+        os.makedirs(root, exist_ok=True)
+        base = (os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc') + suffix
+        taken = set(mountpoint for mountpoint, _, _, _ in mount_table())
+        for n in range(1, 100):
+            path = os.path.join(root, base if n == 1 else '%s (%d)' % (base, n))
             try:
-                if path in taken or os.listdir(path):
+                os.mkdir(path)
+            except FileExistsError:
+                try:
+                    if path in taken or os.listdir(path):
+                        continue
+                except OSError:
                     continue
-            except OSError:
-                continue
-            # A leftover of ours carries the mark; without it, it is the user's.
-            return path, root if _marked(path) else None
-        _mark(path)
-        return path, root
-    raise ImageError('no free mount point under %s' % root)
+                # A leftover of ours carries the mark; without it, it is the user's.
+                return cls(path, root if _marked(path) else None)
+            _mark(path)
+            return cls(path, root)
+        raise ImageError('no free mount point under %s' % root)
+
+    def tidy(self):
+        """Detach what a server that has ended left mounted here, and remove
+        the folder if pick() made it.  Call with the Lock held.
+
+        Only a dead mount is detached: by the time a server ends that was
+        unmounted while files were open, another image may be mounted in the
+        same place."""
+        if probe(self.path) == 'dead':
+            lazy_unmount(self.path)
+        if self.root and not any(self.path == path for path, _, _, _ in mount_table()):
+            _rmdir_quietly(self.path, tries=30)
+            _rmdir_quietly(self.root)
 
 
-def rmdir_quietly(path, tries=1):
+def _rmdir_quietly(path, tries=1):
     for attempt in range(tries):
         try:
             os.rmdir(path)

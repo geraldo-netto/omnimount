@@ -11,8 +11,8 @@ import traceback
 
 from .api import ImageError
 from .fuse import FuseServer
-from .mountpoints import Lock, rmdir_quietly
-from .mounts import fuse_mount, lazy_unmount, mount_table, probe
+from .mountpoints import Lock
+from .mounts import fuse_mount, lazy_unmount
 
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
@@ -126,48 +126,41 @@ def _start(image, name, mountpoint, status_fd, unused):
     return child
 
 
-def _guard(child, mountpoint, created_root):
+def _guard(child, mountpoint):
     """Wait for the server to end and tidy up after it; returns its exit status.
 
     However the server ends, even killed outright, its mount is detached and
     the mount point removed instead of being left behind as a dead "Transport
-    endpoint is not connected" folder.  Only a dead mount is detached: by the
-    time a server ends that was unmounted while files were open, another
-    image may be mounted in the same place.
+    endpoint is not connected" folder.
     """
     _, status = os.waitpid(child, 0)
     for sig in SIGNALS:                     # the pid may soon be someone else's
         signal.signal(sig, signal.SIG_IGN)
     with Lock():
-        if probe(mountpoint) == 'dead':
-            lazy_unmount(mountpoint)
-        if created_root and not any(mountpoint == m for m, _, _, _ in mount_table()):
-            rmdir_quietly(mountpoint, tries=30)
-            rmdir_quietly(created_root)
+        mountpoint.tidy()
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
 
 
-def run_mount(image, name, mountpoint, created_root, mounted, unused=()):
-    """Serve `image` at `mountpoint` until it is unmounted; returns the exit
-    status of the server, which is a child process that this one guards.
+def run_mount(image, name, mountpoint, mounted, unused=()):
+    """Serve `image` at `mountpoint`, a MountPoint, until it is unmounted;
+    returns the exit status of the server, which is a child process that this
+    one guards.
 
-    `name` is what the mount is listed under.  `created_root` is the directory
-    that pick_mountpoint() made the mount point in, to be removed with it, or
-    None to leave a mount point of the user's own alone.  `mounted` is called
-    when the outcome is known: with None once the image is mounted, with the
-    reason when it could not be.  `unused` are descriptors of this process
-    that the server has no use for.
+    `name` is what the mount is listed under.  `mounted` is called when the
+    outcome is known: with None once the image is mounted, with the reason
+    when it could not be.  `unused` are descriptors of this process that the
+    server has no use for.
     """
     rd, wr = os.pipe()
-    child = _start(image, name, mountpoint, wr, tuple(unused) + (rd,))
+    child = _start(image, name, mountpoint.path, wr, tuple(unused) + (rd,))
     try:
         mounted(_outcome(rd))
     finally:
-        code = _guard(child, mountpoint, created_root)
+        code = _guard(child, mountpoint)
     return code
 
 
-def run_mount_detached(image, name, mountpoint, created_root, unused=()):
+def run_mount_detached(image, name, mountpoint, unused=()):
     """Like run_mount, but in the background.  Returns once the image is
     mounted; raises ImageError if it could not be."""
     rd, wr = os.pipe()
@@ -182,8 +175,8 @@ def run_mount_detached(image, name, mountpoint, created_root, unused=()):
             for std in (0, 1, 2):
                 os.dup2(null, std)
             _close(tuple(unused) + (rd, null))
-            child = _start(image, name, mountpoint, wr, ())
-            code = _guard(child, mountpoint, created_root)
+            child = _start(image, name, mountpoint.path, wr, ())
+            code = _guard(child, mountpoint)
         except BaseException:
             _syslog(traceback.format_exc())
         finally:

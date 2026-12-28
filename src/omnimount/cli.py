@@ -49,7 +49,7 @@ def open_folder(path):
 def cmd_mount(args):
     strays = mounting.inherited_descriptors()
     image = open_image(args.image, args.track)
-    lock = mountpoints.Lock()      # until it is mounted, so that no two pick the same place
+    lock = mountpoints.Lock()   # until it is mounted, so that no two pick the same place
     try:
         stuck = mountpoints.sweep()
         existing = mounts.mounted_images().get(image.name)
@@ -60,17 +60,11 @@ def cmd_mount(args):
                                  'omnimount unmount -z %s' % (args.image, existing, args.image))
             if args.mountpoint and os.path.realpath(args.mountpoint) != existing:
                 raise ImageError('%s is already mounted at %s' % (args.image, existing))
-            mountpoint = existing
+            path = existing
         else:
-            if args.mountpoint:
-                mountpoint, created_root = os.path.realpath(args.mountpoint), None
-                if not os.path.isdir(mountpoint):
-                    raise ImageError('mount point is not a directory: %s' % args.mountpoint)
-                if os.listdir(mountpoint):
-                    raise ImageError('mount point is not empty: %s' % args.mountpoint)
-            else:
-                mountpoint, created_root = mountpoints.pick_mountpoint(
-                    image.key, image.name[len(image.key):])
+            mountpoint = mountpoints.MountPoint.given(args.mountpoint) if args.mountpoint else \
+                mountpoints.MountPoint.pick(image.key, image.name[len(image.key):])
+            path = mountpoint.path
             unused = strays + lock.descriptors()
             if args.foreground:
                 def mounted(error):
@@ -78,19 +72,18 @@ def cmd_mount(args):
                     if error:
                         print('omnimount: ' + error, file=sys.stderr, flush=True)
                     else:
-                        print(mountpoint, flush=True)
+                        print(path, flush=True)
                         if args.open:
-                            open_folder(mountpoint)
+                            open_folder(path)
 
-                return mounting.run_mount(image, image.name, mountpoint, created_root,
-                                          mounted, unused)
-            mounting.run_mount_detached(image, image.name, mountpoint, created_root, unused)
+                return mounting.run_mount(image, image.name, mountpoint, mounted, unused)
+            mounting.run_mount_detached(image, image.name, mountpoint, unused)
     finally:
         lock.release()
 
-    print(mountpoint)
+    print(path)
     if args.open:
-        open_folder(mountpoint)
+        open_folder(path)
     return 0
 
 
@@ -120,7 +113,7 @@ def find_mount(target):
 
 def cmd_unmount(args):
     mounts.unmount(find_mount(args.target), args.lazy)
-    with mountpoints.Lock():       # its guardian removes the mount point, if it is still there
+    with mountpoints.Lock():    # its guardian removes the mount point, if it is still there
         mountpoints.sweep()
     return 0
 
