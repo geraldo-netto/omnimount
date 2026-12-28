@@ -1806,6 +1806,20 @@ class Mounting(unittest.TestCase):
             os.rmdir(own)
             os.rmdir(discs)
 
+    def test_empty_folder_of_the_users_own_is_used_and_kept(self):
+        own = os.path.join(T, 'discs', 'cooked')
+        os.makedirs(own)
+        try:
+            self.assertEqual(self.mount(image('cooked.cue')), own)
+            self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
+            self.assertTrue(wait_until(lambda: not self.servers(image('cooked.cue'))))
+            self.assertEqual(os.listdir(own), [])
+            self.assertEqual(self.mount(image('mode1.cue')), os.path.join(T, 'discs', 'mode1'))
+            self.assertEqual(run('unmount', image('mode1.cue')).returncode, 0)
+            self.assertTrue(wait_until(lambda: os.listdir(os.path.dirname(own)) == ['cooked']))
+        finally:
+            shutil.rmtree(os.path.join(T, 'discs'), ignore_errors=True)
+
     def test_server_that_stopped_answering_holds_nobody_up(self):
         self.mount(image('mode1.cue'))
         server = max(self.servers(image('mode1.cue')))

@@ -123,7 +123,8 @@ mounted prints the existing place instead of mounting it twice.
 
 Without a mount point, an image is mounted in a new folder named after it under
 `~/Discs`. The folder is removed again on unmount, and so is `~/Discs` itself
-once it is empty. Set `OMNIMOUNT_ROOT` to use another folder than `~/Discs`.
+once it is empty. An empty folder of that name that you made yourself is used
+as it is and stays. Set `OMNIMOUNT_ROOT` to use another folder than `~/Discs`.
 
 A mount point you name yourself must be an existing, empty directory. It is
 left in place on unmount.

@@ -219,8 +219,9 @@ def mount_root():
 
 
 def pick_mountpoint(key, suffix=''):
-    """Create ~/Discs/<image name><suffix>; returns (path, the root directory).
-    Call with the Lock held."""
+    """Create ~/Discs/<image name><suffix>, or take it when it is there and empty.
+    Returns (path, the root directory), with None for the latter when the folder
+    is not one made here and so must stay.  Call with the Lock held."""
     root = mount_root()
     os.makedirs(root, exist_ok=True)
     base = (os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc') + suffix
@@ -230,11 +231,13 @@ def pick_mountpoint(key, suffix=''):
         try:
             os.mkdir(path)
         except FileExistsError:
-            try:                              # reuse an empty leftover directory
+            try:
                 if path in taken or os.listdir(path):
                     continue
             except OSError:
                 continue
+            # A leftover of ours carries the mark; without it, it is the user's.
+            return path, root if _marked(path) else None
         _mark(path)
         return path, root
     raise ImageError('no free mount point under %s' % root)
