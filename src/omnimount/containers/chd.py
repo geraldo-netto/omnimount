@@ -76,7 +76,9 @@ class ChdSource(BoundedSource):
     def __init__(self, chd, track, data_offset):
         self.chd = chd
         self.first = track.first
-        self.length = track.blocks * BLOCK
+        # Not more than the image has, whatever the list of tracks says.
+        there = chd.hunk_count * chd.per_hunk - track.first
+        self.length = max(0, min(track.blocks, there)) * BLOCK
         self.sector_size = track.sector_size
         self.data_offset = data_offset
         self.per_hunk = chd.per_hunk
@@ -130,7 +132,7 @@ class ChdImage(Container):
         source = ChdSource(chd, track, track.data_offset)
         try:
             chd.hunk_map()
-            if track.sector_size == SECTOR and track.blocks:
+            if track.sector_size == SECTOR and source.length:
                 # The sector header knows better than the track list whether the
                 # user data starts after 16 bytes (mode 1) or 24 (mode 2 XA).
                 data, step = chd.hunk(track.first // chd.per_hunk)

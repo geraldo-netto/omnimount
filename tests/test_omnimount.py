@@ -1418,6 +1418,17 @@ class Chd(ContainerCase):
         self.assertEqual(container.tracks[1].address, len(ISO['rr']) // BLOCK)
         self.check_source(source, ISO['rr'])          # must stop where the audio starts
 
+    def test_track_that_goes_on_after_the_end_of_the_image(self):
+        data, ((tag, text),) = cd_frames(('MODE1', 2048, ISO['plain'], None))
+        blocks = len(data) // 2448
+        text = text.replace('FRAMES:%d' % (len(ISO['plain']) // BLOCK), 'FRAMES:9999')
+        write(image('chd/long.chd'), chd_bytes(data, 4 * 2448, 2448, [(tag, text)]))
+        _, _, source = self.open('chd/long.chd')
+        there = source.read(0, 9999 * BLOCK)            # what is missing is not made up
+        self.assertEqual(there, ISO['plain'].ljust(blocks * BLOCK, b'\0'))
+        self.assertEqual(source.read(len(there), BLOCK), b'')
+        source.close()
+
     def test_sector_header_says_where_the_user_data_starts(self):
         _, chosen, source = self.open('chd/mode2.chd')
         self.assertEqual(chosen.kind, 'MODE1/2352')
@@ -1503,7 +1514,8 @@ class Chd(ContainerCase):
                                                  'to be somewhere else' % said):
                 held.hunk(number)
         self.assertEqual(held.hunk(1), (b'a' * size, BLOCK))
-        self.assertEqual(held.hunk(5), (bytes(size), BLOCK))        # past the end: zeros
+        with self.assertRaisesRegex(OSError, 'hunk 5 .* there are only 5'):
+            held.hunk(5)
         source.close()
 
     def read_at_once(self, held, numbers, meanwhile=lambda: None):

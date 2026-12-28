@@ -354,10 +354,10 @@ class Chd:
 
     def _unpack(self, number):
         kinds, offsets, sizes, checksums = self._map
-        if number >= self.hunk_count:
-            return bytes(self.hunk_bytes), self.unit_bytes
-        kind, offset = kinds[number], offsets[number]
         try:
+            if number >= self.hunk_count:
+                raise Damaged('there are only %d' % self.hunk_count)
+            kind, offset = kinds[number], offsets[number]
             if kind == STORED:
                 if not self.compressed and not offset:      # never written: zeros
                     return bytes(self.hunk_bytes), self.unit_bytes
