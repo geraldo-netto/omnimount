@@ -114,12 +114,41 @@ def mount_root():
     return os.path.realpath(os.path.expanduser(root))
 
 
+def _rmdir_quietly(path, tries=1):
+    for attempt in range(tries):
+        try:
+            os.rmdir(path)
+            return
+        except OSError as e:
+            if e.errno != errno.EBUSY or attempt == tries - 1:
+                return
+            time.sleep(0.1)
+
+
+class _MadeHere:
+    """A folder omnimount made.  It is known again by a descriptor kept open on
+    it, not by its name: the folder may be gone by the time it is to be
+    removed, and the user may have made another one in its place."""
+
+    def __init__(self, path):
+        self.path = path
+        self.fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+    def remove(self, tries=1):
+        try:
+            there = os.path.samestat(os.fstat(self.fd), os.lstat(self.path))
+        except OSError:
+            return
+        if there:
+            _rmdir_quietly(self.path, tries)
+
+
 class MountPoint:
     """The folder an image is mounted on, and whether it is omnimount's to remove."""
 
-    def __init__(self, path, root=None):
+    def __init__(self, path, made_here=False):
         self.path = path
-        self.root = root        # the folder pick() made it in; None: it is the user's own
+        self.folder = _MadeHere(path) if made_here else None    # None: it is the user's own
 
     @classmethod
     def given(cls, path):
@@ -150,9 +179,9 @@ class MountPoint:
                 except OSError:
                     continue
                 # A leftover of ours carries the mark; without it, it is the user's.
-                return cls(path, root if _marked(path) else None)
+                return cls(path, _marked(path))
             _mark(path)
-            return cls(path, root)
+            return cls(path, True)
         raise ImageError('no free mount point under %s' % root)
 
     def tidy(self):
@@ -164,17 +193,6 @@ class MountPoint:
         same place."""
         if probe(self.path) == 'dead':
             lazy_unmount(self.path)
-        if self.root and not any(self.path == path for path, _, _, _ in mount_table()):
-            _rmdir_quietly(self.path, tries=30)
-            _rmdir_quietly(self.root)
-
-
-def _rmdir_quietly(path, tries=1):
-    for attempt in range(tries):
-        try:
-            os.rmdir(path)
-            return
-        except OSError as e:
-            if e.errno != errno.EBUSY or attempt == tries - 1:
-                return
-            time.sleep(0.1)
+        if self.folder and not any(self.path == path for path, _, _, _ in mount_table()):
+            self.folder.remove(tries=30)
+            _rmdir_quietly(os.path.dirname(self.path))

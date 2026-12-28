@@ -2189,6 +2189,16 @@ class Mounting(unittest.TestCase):
         finally:
             shutil.rmtree(os.path.join(T, 'discs'), ignore_errors=True)
 
+    def test_folder_the_user_made_after_the_mount_point_was_removed_is_kept(self):
+        mountpoint = self.mount(image('cooked.cue'))
+        self.addCleanup(shutil.rmtree, os.path.join(T, 'discs'), ignore_errors=True)
+        with open(os.path.join(mountpoint, 'readme.txt'), 'rb'):    # keeps the server going
+            self.assertEqual(run('unmount', '-z', image('cooked.cue')).returncode, 0)
+            self.assertTrue(wait_until(lambda: not os.path.exists(mountpoint)))
+            os.makedirs(mountpoint)
+        self.assertTrue(wait_until(lambda: not self.servers(image('cooked.cue'))))
+        self.assertTrue(os.path.isdir(mountpoint))
+
     def test_server_that_stopped_answering_holds_nobody_up(self):
         self.mount(image('mode1.cue'))
         server = max(self.servers(image('mode1.cue')))
