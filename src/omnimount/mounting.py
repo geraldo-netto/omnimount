@@ -23,10 +23,10 @@ from collections import OrderedDict
 from .api import ImageError
 from .fuse import FuseServer
 
-FSTYPE = 'cuemount'       # shows up as "fuse.cuemount" in /proc/mounts
-MARK = 'user.cuemount'    # extended attribute on the mount points made here
+FSTYPE = 'omnimount'      # shows up as "fuse.omnimount" in /proc/mounts
+MARK = 'user.omnimount'   # extended attribute on the mount points made here
 ANSWER_WITHIN = 2.0       # seconds a mounted filesystem gets to answer
-LOCK_WITHIN = 10.0        # seconds to wait for another cuemount to finish
+LOCK_WITHIN = 10.0        # seconds to wait for another omnimount to finish
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -56,7 +56,7 @@ def _mounts():
 
 
 def mounted_images():
-    """Return {name of the mounted image: mount point} for every cuemount
+    """Return {name of the mounted image: mount point} for every omnimount
     filesystem this user has mounted, oldest first."""
     found = OrderedDict()
     mine = 'user_id=%d' % os.getuid()
@@ -139,10 +139,10 @@ def sweep():
 
 class Lock:
     """Held while a mount point is chosen and mounted on, or tidied away, so
-    that two cuemount processes neither pick the same one nor remove what the
+    that two omnimount processes neither pick the same one nor remove what the
     other has just picked.  Let go by release(), or when the process ends;
     processes forked meanwhile do not hold it.  Whoever cannot get it in
-    reasonable time goes ahead without: a cuemount that hangs must not stop
+    reasonable time goes ahead without: a omnimount that hangs must not stop
     all the others."""
 
     def __init__(self):
@@ -150,7 +150,7 @@ class Lock:
         folder = os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid()
         if not os.path.isdir(folder):
             folder = tempfile.gettempdir()
-        path = os.path.join(folder, 'cuemount-%d.lock' % os.getuid())
+        path = os.path.join(folder, 'omnimount-%d.lock' % os.getuid())
         try:
             self.fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
                               0o600)
@@ -211,7 +211,7 @@ def _close(descriptors):
 
 
 def mount_root():
-    root = os.environ.get('CUEMOUNT_ROOT') or os.path.join('~', 'Discs')
+    root = os.environ.get('OMNIMOUNT_ROOT') or os.path.join('~', 'Discs')
     return os.path.abspath(os.path.expanduser(root))
 
 
@@ -312,7 +312,7 @@ def _rmdir_quietly(path, tries=1):
 def _syslog(message):
     try:
         import syslog
-        syslog.syslog(syslog.LOG_WARNING, 'cuemount: ' + message)
+        syslog.syslog(syslog.LOG_WARNING, 'omnimount: ' + message)
     except Exception:
         pass
 

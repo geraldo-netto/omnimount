@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Geraldo Netto
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Presents a cuemount.api.Volume as a mounted directory.
+"""Presents a omnimount.api.Volume as a mounted directory.
 
 Speaks the FUSE kernel protocol directly on /dev/fuse, so no FUSE library is
 needed.  Knows nothing about image formats or filesystems: everything it

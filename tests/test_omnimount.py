@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Geraldo Netto
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Tests for cuemount.
+"""Tests for omnimount.
 
     python3 -m unittest discover -s tests -v
 
@@ -30,16 +30,16 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 
-from cuemount import containers, filesystems, fuse                # noqa: E402
-from cuemount.containers.sectors import SpanSource                # noqa: E402
-from cuemount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
+from omnimount import containers, filesystems, fuse                # noqa: E402
+from omnimount.containers.sectors import SpanSource                # noqa: E402
+from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFormat,  # noqa: E402
                           FilesystemFormat, ImageError, Track, Volume)
-from cuemount.filesystems.highsierra import HighSierra            # noqa: E402
-from cuemount.fuse import FuseServer                              # noqa: E402
-from cuemount.filesystems.iso9660 import Iso9660                  # noqa: E402
-from cuemount.images import image_key, open_image, select_track   # noqa: E402
+from omnimount.filesystems.highsierra import HighSierra            # noqa: E402
+from omnimount.fuse import FuseServer                              # noqa: E402
+from omnimount.filesystems.iso9660 import Iso9660                  # noqa: E402
+from omnimount.images import image_key, open_image, select_track   # noqa: E402
 
-CUEMOUNT = os.environ.get('CUEMOUNT_BIN') or os.path.join(ROOT, 'cuemount')   # command under test
+OMNIMOUNT = os.environ.get('OMNIMOUNT_BIN') or os.path.join(ROOT, 'omnimount')  # command under test
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
 T = None                # temporary directory holding the fixtures
 ISO = {}                # name -> bytes of a plain .iso built by genisoimage
@@ -91,7 +91,7 @@ def setUpModule():
     global T
     if not shutil.which('genisoimage'):
         raise unittest.SkipTest('genisoimage is needed to build the test images')
-    T = tempfile.mkdtemp(prefix='cuemount-test-')
+    T = tempfile.mkdtemp(prefix='omnimount-test-')
 
     # rich: everything Rock Ridge can express
     rich = os.path.join(T, 'rich')
@@ -270,9 +270,9 @@ class Contracts(unittest.TestCase):
             Track(number=1)
 
     def test_api_module_stands_alone(self):
-        code = ('import sys; sys.path.insert(0, %r); import cuemount.api; '
-                'extra = [m for m in sys.modules if m.startswith("cuemount.")'
-                ' and m != "cuemount.api"]; sys.exit(1 if extra else 0)'
+        code = ('import sys; sys.path.insert(0, %r); import omnimount.api; '
+                'extra = [m for m in sys.modules if m.startswith("omnimount.")'
+                ' and m != "omnimount.api"]; sys.exit(1 if extra else 0)'
                 % os.path.join(ROOT, 'src'))
         self.assertEqual(subprocess.run([sys.executable, '-c', code]).returncode, 0)
 
@@ -1185,8 +1185,8 @@ class HighSierraVolumes(ContainerCase):
 # --------------------------------------------------------------------------
 
 def run(*args, **kw):
-    kw.setdefault('env', dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs')))
-    return subprocess.run([CUEMOUNT, *args], capture_output=True, text=True, **kw)
+    kw.setdefault('env', dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs')))
+    return subprocess.run([OMNIMOUNT, *args], capture_output=True, text=True, **kw)
 
 
 def mounted(path):
@@ -1195,10 +1195,10 @@ def mounted(path):
 
 
 def marks_stick():
-    """Whether the folder the tests run in takes the mark cuemount puts on the
+    """Whether the folder the tests run in takes the mark omnimount puts on the
     mount points it makes (not every filesystem keeps extended attributes)."""
     try:
-        os.setxattr(T, 'user.cuemount-test', b'1')
+        os.setxattr(T, 'user.omnimount-test', b'1')
         return True
     except OSError:
         return False
@@ -1269,7 +1269,7 @@ class Mounting(unittest.TestCase):
         self.assertEqual(os.listdir(mountpoint), [])
 
     def servers(self, path):
-        out = subprocess.run(['pgrep', '-f', 'cuemount mount ' + path],
+        out = subprocess.run(['pgrep', '-f', 'omnimount mount ' + path],
                              capture_output=True, text=True).stdout.split()
         return [int(pid) for pid in out]
 
@@ -1318,7 +1318,7 @@ class Mounting(unittest.TestCase):
         self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
         self.assertFalse(os.path.exists(discs))
 
-    def test_sweeping_spares_what_cuemount_did_not_make(self):
+    def test_sweeping_spares_what_omnimount_did_not_make(self):
         discs = os.path.join(T, 'discs')
         own = os.path.join(discs, 'my own folder')
         os.makedirs(own)
@@ -1345,8 +1345,8 @@ class Mounting(unittest.TestCase):
             os.kill(server, signal.SIGCONT)
 
     def test_mounting_twice_at_once_gives_one_mount(self):
-        env = dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs'))
-        procs = [subprocess.Popen([CUEMOUNT, 'mount', image('cooked.cue')], env=env,
+        env = dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs'))
+        procs = [subprocess.Popen([OMNIMOUNT, 'mount', image('cooked.cue')], env=env,
                                   stdout=subprocess.PIPE, text=True) for _ in range(5)]
         self.assertEqual({p.communicate()[0] for p in procs},
                          {os.path.join(T, 'discs', 'cooked') + '\n'})
@@ -1381,7 +1381,7 @@ class Mounting(unittest.TestCase):
         self.assertIn('already mounted at ' + mountpoint, again.stderr)
 
     def test_mount_root_given_as_a_relative_path(self):
-        env = dict(os.environ, CUEMOUNT_ROOT='relative discs')
+        env = dict(os.environ, OMNIMOUNT_ROOT='relative discs')
         result = run('mount', image('cooked.cue'), env=env, cwd=T)
         self.assertEqual(result.stdout, os.path.join(T, 'relative discs', 'cooked') + '\n',
                          result.stderr)
@@ -1392,9 +1392,9 @@ class Mounting(unittest.TestCase):
         opened = os.path.join(T, 'opened')                      # a stand-in for xdg-open
         write(os.path.join(T, 'bin/xdg-open'), '#!/bin/sh\necho "$1" > "%s"\n' % opened)
         os.chmod(os.path.join(T, 'bin/xdg-open'), 0o755)
-        env = dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs'),
+        env = dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs'),
                    PATH=os.path.join(T, 'bin') + os.pathsep + os.environ['PATH'])
-        proc = subprocess.Popen([CUEMOUNT, 'mount', '-f', '--open', image('cooked.cue')],
+        proc = subprocess.Popen([OMNIMOUNT, 'mount', '-f', '--open', image('cooked.cue')],
                                 env=env, stdout=subprocess.PIPE, text=True)
         mountpoint = proc.stdout.readline().strip()            # printed once it is mounted
         self.assertTrue(os.path.exists(os.path.join(mountpoint, 'readme.txt')))
@@ -1464,8 +1464,8 @@ def load_extension():
     except (ImportError, ValueError):
         return None
     import importlib.util
-    spec = importlib.util.spec_from_file_location('nemo_cuemount',
-                                                  os.path.join(ROOT, 'nemo-cuemount.py'))
+    spec = importlib.util.spec_from_file_location('nemo_omnimount',
+                                                  os.path.join(ROOT, 'nemo-omnimount.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -1497,13 +1497,13 @@ EXTENSION = load_extension()
 class NemoExtension(unittest.TestCase):
 
     def labels(self, *paths, **kw):
-        items = EXTENSION.CueMountExtension().get_file_items(None, [FileInfo(p, **kw) for p in paths])
+        items = EXTENSION.OmniMountExtension().get_file_items(None, [FileInfo(p, **kw) for p in paths])
         return [item.props.label for item in items]
 
     def test_uses_the_helper_from_this_tree(self):
-        self.assertEqual(EXTENSION.find_helper(), CUEMOUNT if 'CUEMOUNT_BIN' not in os.environ
-                         else os.path.join(ROOT, 'cuemount'))
-        self.assertIsNotNone(EXTENSION.CUEMOUNT)
+        self.assertEqual(EXTENSION.find_helper(), OMNIMOUNT if 'OMNIMOUNT_BIN' not in os.environ
+                         else os.path.join(ROOT, 'omnimount'))
+        self.assertIsNotNone(EXTENSION.OMNIMOUNT)
 
     def test_menu_is_offered_for_images_only(self):
         self.assertEqual(self.labels(image('mode1.cue')), ['Mount Disc Image'])

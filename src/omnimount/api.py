@@ -1,19 +1,19 @@
 # Copyright (C) 2026 Geraldo Netto
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""The contracts between the layers of cuemount.
+"""The contracts between the layers of omnimount.
 
 Mounting an image is a chain of three translations.  Each step sits behind one
 of the interfaces defined here, so a new image format or filesystem is a new
 implementation of an interface and nothing else has to change:
 
     file on disk
-        |   ContainerFormat.open()          cuemount.containers
+        |   ContainerFormat.open()          omnimount.containers
         v
     Container  -- its Tracks -->  BlockSource
-        |   FilesystemFormat.open()         cuemount.filesystems
+        |   FilesystemFormat.open()         omnimount.filesystems
         v
-    Volume  -- a tree of Nodes -->  the FUSE server  (cuemount.fuse)
+    Volume  -- a tree of Nodes -->  the FUSE server  (omnimount.fuse)
 
 This module holds only definitions: it does no I/O and imports nothing from
 the rest of the package.

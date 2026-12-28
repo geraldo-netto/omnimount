@@ -4,7 +4,7 @@
 """Nemo extension: mount disc images (CUE/BIN and friends) from the right-click menu.
 
 Adds "Mount Disc Image" / "Unmount Disc Image" to the files of disc images
-that the `cuemount` helper can read.  The helper does the work: it serves the
+that the `omnimount` helper can read.  The helper does the work: it serves the
 image's filesystem through FUSE without converting it.  Which files count as
 images, and whether one is mounted, is asked of the helper's own code, so the
 menu and the helper always agree.
@@ -19,7 +19,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Nemo', '3.0')
 from gi.repository import Gio, GLib, GObject, Gtk, Nemo
 
-HELPER = 'cuemount'
+HELPER = 'omnimount'
 
 
 def find_helper():
@@ -31,8 +31,8 @@ def find_helper():
     return None
 
 
-def load_cuemount():
-    """Import the cuemount package the helper is made of.
+def load_omnimount():
+    """Import the omnimount package the helper is made of.
 
     The installed helper is a zip application, which Python can import from
     directly; in a source tree the package sits in src/ beside the launcher.
@@ -46,21 +46,21 @@ def load_cuemount():
     if location not in sys.path:
         sys.path.insert(0, location)
     try:
-        from cuemount import containers, mounting
+        from omnimount import containers, mounting
     except Exception as e:                # never let a broken helper break the file manager
-        print('nemo-cuemount: cannot load %s: %s' % (location, e), file=sys.stderr)
+        print('nemo-omnimount: cannot load %s: %s' % (location, e), file=sys.stderr)
         return None
     return containers, mounting
 
 
-CUEMOUNT = load_cuemount()
+OMNIMOUNT = load_omnimount()
 
 
 def image_state(path):
     """(is it a disc image, where it is mounted or None) for a local file."""
-    if CUEMOUNT is None:
+    if OMNIMOUNT is None:
         return False, None
-    containers, mounting = CUEMOUNT
+    containers, mounting = OMNIMOUNT
     try:
         key = containers.image_of(path)
         if key is None:
@@ -70,10 +70,10 @@ def image_state(path):
         return False, None
 
 
-class CueMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescProvider):
+class OmniMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescProvider):
 
     def get_name_and_desc(self):
-        return ['Disc Image Mounter:::Mount CUE/BIN and other disc images from the context menu']
+        return ['OmniMount:::Mount CUE/BIN and other disc images from the context menu']
 
     def get_background_items(self, window, current_folder):
         return []
@@ -93,12 +93,12 @@ class CueMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescProv
             return []
 
         if mountpoint:
-            item = Nemo.MenuItem(name='CueMount::unmount', label='Unmount Disc Image',
+            item = Nemo.MenuItem(name='OmniMount::unmount', label='Unmount Disc Image',
                                  tip='Unmount this disc image',
                                  icon='media-eject-symbolic')
             item.connect('activate', self.on_unmount, window, path)
         else:
-            item = Nemo.MenuItem(name='CueMount::mount', label='Mount Disc Image',
+            item = Nemo.MenuItem(name='OmniMount::mount', label='Mount Disc Image',
                                  tip='Browse the contents of this disc image without converting it',
                                  icon='media-optical-symbolic')
             item.connect('activate', self.on_mount, window, path)
@@ -124,7 +124,7 @@ class CueMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescProv
         helper = find_helper()
         if helper is None:
             self.show_error(window, failure,
-                            'The "cuemount" helper is not installed (expected in ~/.local/bin).')
+                            'The "omnimount" helper is not installed (expected in ~/.local/bin).')
             return
         try:
             process = Gio.Subprocess.new(
@@ -143,9 +143,9 @@ class CueMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescProv
             return
         if not process.get_if_exited() or process.get_exit_status() != 0:
             message = (err or '').strip()
-            if message.startswith('cuemount: '):
-                message = message[len('cuemount: '):]
-            message = message or 'cuemount ended unexpectedly.'
+            if message.startswith('omnimount: '):
+                message = message[len('omnimount: '):]
+            message = message or 'omnimount ended unexpectedly.'
             self.show_error(window, failure, message[0].upper() + message[1:])
         elif on_success:
             on_success((out or '').strip())

@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Geraldo Netto
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Filesystems.  To support a new one, implement cuemount.api.FilesystemFormat
+"""Filesystems.  To support a new one, implement omnimount.api.FilesystemFormat
 in a module here and add it to FORMATS."""
 
 from .highsierra import HighSierra

@@ -2,11 +2,11 @@
 # Copyright (C) 2026 Geraldo Netto
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Runs cuemount straight from this source tree (install.sh builds the installed copy)."""
+"""Runs omnimount straight from this source tree (install.sh builds the installed copy)."""
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'src'))
-from cuemount.cli import main
+from omnimount.cli import main
 
 sys.exit(main())

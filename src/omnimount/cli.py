@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Geraldo Netto
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""The `cuemount` command."""
+"""The `omnimount` command."""
 
 import argparse
 import os
@@ -18,7 +18,7 @@ def open_folder(path):
     opener = shutil.which('xdg-open')
     if opener:
         # Through a shell that does not wait for it: the opener is then nobody's
-        # child, and no zombie is left to a cuemount that stays in the foreground.
+        # child, and no zombie is left to a omnimount that stays in the foreground.
         subprocess.call(['/bin/sh', '-c', '"$0" "$1" &', opener, path],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, start_new_session=True)
@@ -35,7 +35,7 @@ def cmd_mount(args):
             image.source.close()
             if existing in stuck:
                 raise ImageError('%s is mounted at %s but does not answer; detach it with: '
-                                 'cuemount unmount -z %s' % (args.image, existing, args.image))
+                                 'omnimount unmount -z %s' % (args.image, existing, args.image))
             if args.mountpoint and os.path.realpath(args.mountpoint) != existing:
                 raise ImageError('%s is already mounted at %s' % (args.image, existing))
             mountpoint = existing
@@ -54,7 +54,7 @@ def cmd_mount(args):
                 def mounted(error):
                     lock.release()
                     if error:
-                        print('cuemount: ' + error, file=sys.stderr, flush=True)
+                        print('omnimount: ' + error, file=sys.stderr, flush=True)
                     else:
                         print(mountpoint, flush=True)
                         if args.open:
@@ -86,7 +86,7 @@ def cmd_unmount(args):
                              % (args.target, ', '.join(others)))
         mountpoint = others[0] if others else None
     if mountpoint is None:
-        raise ImageError('%s is not mounted by cuemount' % args.target)
+        raise ImageError('%s is not mounted by omnimount' % args.target)
     mounting.unmount(mountpoint, args.lazy)
     with mounting.Lock():       # its guardian removes the mount point, if it is still there
         mounting.sweep()
@@ -123,7 +123,7 @@ def cmd_info(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog='cuemount',
+        prog='omnimount',
         description='Mount disc images (CUE/BIN, CloneCD, Alcohol 120%, GD-ROM, cdrdao, Nero '
                     'and bare raw images) read-only, without converting them.')
     sub = parser.add_subparsers(dest='command', metavar='COMMAND')
@@ -159,7 +159,7 @@ def main(argv=None):
     try:
         return args.func(args)
     except (ImageError, OSError) as e:
-        print('cuemount: %s' % e, file=sys.stderr)
+        print('omnimount: %s' % e, file=sys.stderr)
         return 1
 
 
