@@ -1802,6 +1802,25 @@ class Mounting(unittest.TestCase):
         finally:
             os.kill(server, signal.SIGCONT)
 
+    def test_server_that_stopped_answering_can_be_detached_by_mount_point(self):
+        mountpoint = self.mount(image('mode1.cue'))
+        relative = os.path.relpath(mountpoint, T)
+        for target, cwd in ((mountpoint, None), (mountpoint + '/', None), (relative, T),
+                            (os.path.basename(mountpoint), os.path.dirname(mountpoint))):
+            with self.subTest(target):
+                self.assertEqual(self.mount(image('mode1.cue')), mountpoint)
+                stopped = self.servers(image('mode1.cue'))
+                for pid in stopped:                         # nobody has looked at the folder yet
+                    os.kill(pid, signal.SIGSTOP)
+                try:
+                    result = run('unmount', '-z', target, timeout=10, cwd=cwd)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(mounted(mountpoint))
+                finally:
+                    for pid in stopped:
+                        os.kill(pid, signal.SIGCONT)
+                self.assertTrue(wait_until(lambda: not self.servers(image('mode1.cue'))))
+
     def test_mounting_twice_at_once_gives_one_mount(self):
         env = dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs'))
         procs = [subprocess.Popen([OMNIMOUNT, 'mount', image('cooked.cue')], env=env,

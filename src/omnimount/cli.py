@@ -72,22 +72,32 @@ def cmd_mount(args):
     return 0
 
 
-def cmd_unmount(args):
+def find_mount(target):
+    """The mount point that `target`, an image or a mount point, stands for."""
     mounts = mounting.mounted_images()
-    target = os.path.realpath(args.target)
-    key = image_key(args.target)
+    # A mount point is recognised by its name alone: looking at it would wait
+    # for its server, and one that no longer answers is what -z is there for.
+    folder, name = os.path.split(target.rstrip(os.sep))
+    place = os.path.join(os.path.realpath(folder), name)
+    if place in mounts.values():
+        return place
+    key = image_key(target)
     mountpoint = mounts.get(key)
-    if mountpoint is None and target in mounts.values():
-        mountpoint = target
+    if mountpoint is None and os.path.realpath(target) in mounts.values():
+        mountpoint = os.path.realpath(target)
     if mountpoint is None:                  # only another track of it is mounted?
         others = track_mounts(key, mounts)
         if len(others) > 1:
             raise ImageError('several tracks of %s are mounted; name the mount point: %s'
-                             % (args.target, ', '.join(others)))
+                             % (target, ', '.join(others)))
         mountpoint = others[0] if others else None
     if mountpoint is None:
-        raise ImageError('%s is not mounted by omnimount' % args.target)
-    mounting.unmount(mountpoint, args.lazy)
+        raise ImageError('%s is not mounted by omnimount' % target)
+    return mountpoint
+
+
+def cmd_unmount(args):
+    mounting.unmount(find_mount(args.target), args.lazy)
     with mounting.Lock():       # its guardian removes the mount point, if it is still there
         mounting.sweep()
     return 0
