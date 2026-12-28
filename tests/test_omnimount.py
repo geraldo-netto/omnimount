@@ -16,6 +16,7 @@ import binascii
 import calendar
 import errno
 import hashlib
+import lzma
 import os
 import shutil
 import signal
@@ -1821,6 +1822,60 @@ class Chd(ContainerCase):
         self.assertEqual(self.read_at_once(source.chd, [0, 8]),
                          [(ISO['plain'][n * BLOCK:(n + 2) * BLOCK], BLOCK) for n in (0, 16)])
         self.assertEqual(len(seen), 2)
+        source.close()
+
+    def lzma_cd(self, name, sectors):
+        """A CD packed with LZMA, whose hunks are worth unpacking side by side."""
+        def packed(data):
+            return lzma.compress(data, lzma.FORMAT_RAW, filters=[{
+                'id': lzma.FILTER_LZMA1, 'dict_size': max(len(data), 4096),
+                'lc': 3, 'lp': 0, 'pb': 2}])
+        data, texts = cd_frames(('MODE1', 2048, sectors, None))
+        with mock.patch.object(sys.modules[__name__], 'deflated', packed):
+            write(image(name), chd_bytes(data, 8 * 2448, 2448, texts, codecs=(b'cdlz',)))
+        return self.open(name)[2]
+
+    def test_hunks_of_one_read_are_unpacked_side_by_side(self):
+        sectors = b''.join(b'%06d' % n + bytes(range(200)) + bytes(BLOCK - 206) for n in range(800))
+        source = self.lzma_cd('side.chd', sectors)
+        with mock.patch.object(chdfile, 'HELPERS', 3):
+            together = threading.Barrier(4, timeout=10)     # an error unless four get there
+            seen = self.count_unpacking(source.chd, together.wait)
+            self.assertEqual(source.read(0, 64 * BLOCK), sectors[:64 * BLOCK])
+            self.assertEqual(len(seen), 8)
+            self.assertEqual(source.read(5, 60 * BLOCK), sectors[5:5 + 60 * BLOCK])
+            self.assertEqual(len(seen), 8)                  # those were kept
+            self.assertEqual(threading.active_count(), 1)   # and nobody is left
+        source.close()
+        for helpers in (0, 1, 3, 40):
+            with mock.patch.object(chdfile, 'HELPERS', helpers):
+                source = self.open('side.chd')[2]
+                self.check_source(source, sectors)
+                source.close()
+
+    def test_no_more_threads_to_be_had(self):
+        sectors = os.urandom(100) * (BLOCK * 64 // 100 + 1)
+        source = self.lzma_cd('alone.chd', sectors[:64 * BLOCK])
+        with mock.patch.object(chdfile, 'HELPERS', 3), \
+                mock.patch.object(threading.Thread, 'start', side_effect=RuntimeError("can't start")):
+            self.assertEqual(source.read(0, 64 * BLOCK), sectors[:64 * BLOCK])
+        source.close()
+
+    def test_damaged_hunk_among_those_unpacked_side_by_side(self):
+        sectors = bytes(range(256)) * (BLOCK // 256 * 64)
+        sectors = b''.join(b'%06d' % n + sectors[:BLOCK - 6] for n in range(64))
+        source = self.lzma_cd('torn.chd', sectors)
+        offsets = source.chd.hunk_map()[1]
+        source.close()
+        with open(image('torn.chd'), 'r+b') as f:           # the fourth of eight
+            f.seek(offsets[3] + 8)
+            f.write(b'\xff' * 20)
+        source = self.open('torn.chd')[2]
+        with mock.patch.object(chdfile, 'HELPERS', 3):
+            with self.assertRaisesRegex(OSError, 'hunk 3 of the image cannot be read'):
+                source.read(0, 64 * BLOCK)
+            self.assertEqual(source.read(0, 24 * BLOCK), sectors[:24 * BLOCK])
+            self.assertEqual(source.read(32 * BLOCK, 32 * BLOCK), sectors[32 * BLOCK:])
         source.close()
 
     def test_failure_reaches_all_who_wait_for_the_hunk(self):

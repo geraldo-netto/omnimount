@@ -94,10 +94,9 @@ class ChdSource(BoundedSource):
         unit = self.first + block
         end = unit + (within + size + BLOCK - 1) // BLOCK
         per_hunk, skip, pieces = self.per_hunk, self.data_offset, []
-        while unit < end:
-            number, index = divmod(unit, per_hunk)
+        for data, step in self.chd.hunks(unit // per_hunk, (end - 1) // per_hunk):
+            index = unit % per_hunk
             take = min(per_hunk - index, end - unit)
-            data, step = self.chd.hunk(number)
             if step == BLOCK:
                 pieces.append(data[index * BLOCK:(index + take) * BLOCK])
             else:

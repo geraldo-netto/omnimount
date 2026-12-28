@@ -13,7 +13,7 @@ import sys
 import threading
 import zlib
 from array import array
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 from ..api import ImageError
 from .chdcodecs import Bits, Damaged, code_table, read_symbol, unpack_flac, unpack_huffman
@@ -29,6 +29,9 @@ HEADER = struct.Struct('>8sII4s4s4s4sQQQII20s20s20s')
 FRAME = 2448            # bytes a CD sector takes in a hunk, subchannel data included
 SECTOR = 2352           # of which the sector itself
 CACHE = 8 << 20         # bytes of unpacked hunks kept per image
+AT_ONCE = 32            # hunks unpacked side by side at most, which bounds the memory they take
+LARGE = 16 << 10        # bytes in a hunk from which on that is worth it
+HELPERS = min(len(os.sched_getaffinity(0)) - 1, 3)      # threads that help with it
 MAX_HUNK = 16 << 20     # no hunk is larger; chdman stops at 1 MiB
 
 # How a hunk is stored, in the map: 0 to 3 are the codecs the header names.
@@ -357,6 +360,63 @@ class Chd:
                 awaited.found = found
                 awaited.set()
         return found
+
+    def hunks(self, first, last):
+        """Yield the hunks from `first` to `last`, each like hunk() gives it."""
+        numbers = range(first, last + 1)
+        for start in range(0, len(numbers), AT_ONCE):
+            some = numbers[start:start + AT_ONCE]
+            if len(some) > 1 and self._worth_helpers(some):
+                yield from self._side_by_side(some)
+            else:
+                for number in some:
+                    yield self.hunk(number)
+
+    def _worth_helpers(self, numbers):
+        """Whether unpacking these takes long enough to be shared out among
+        threads.  Only LZMA does: the other codecs are done before a thread has
+        started, or are written in Python, of which only one thread runs at a
+        time.  Hunks as small as those of most DVDs are not worth it either."""
+        if self.hunk_bytes < LARGE or HELPERS < 1:
+            return False
+        kinds = (self._map or self.hunk_map())[0]
+        slow = [number for number in numbers if number < self.hunk_count
+                and kinds[number] < STORED and number not in self._hunks
+                and self.codec_names[kinds[number]] in (b'cdlz', b'lzma')]
+        return len(slow) > 1
+
+    def _side_by_side(self, numbers):
+        """The same hunks, unpacked by several threads.  These are started for
+        each read and gone after it: starting one costs little next to its
+        work, and so none is left to be stopped or to be lost in a fork."""
+        found, todo = {}, deque(numbers)
+
+        def work():
+            while True:
+                try:
+                    number = todo.popleft()
+                except IndexError:
+                    return
+                try:
+                    found[number] = self.hunk(number)
+                except Exception as e:
+                    found[number] = e           # raised below, in its turn
+
+        helpers = []
+        try:
+            for _ in range(min(HELPERS, len(numbers) - 1)):
+                helper = threading.Thread(target=work, daemon=True)
+                helper.start()
+                helpers.append(helper)
+        except RuntimeError:
+            pass                                # no more threads to be had: do without
+        work()
+        for helper in helpers:
+            helper.join()
+        for number in numbers:
+            if isinstance(found[number], Exception):
+                raise found[number]
+            yield found[number]
 
     def _unpack(self, number):
         kinds, offsets, sizes, checksums = self._map
