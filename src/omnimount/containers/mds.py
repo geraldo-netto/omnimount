@@ -26,7 +26,8 @@ from functools import partial
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file
-from .sectors import SectorContainer, SectorTrack, user_data_offset
+from .sectorimage import SectorContainer
+from .sectors import SectorTrack, user_data_offset
 from .spans import open_span
 
 SIGNATURE = b'MEDIA DESCRIPTOR'
@@ -49,9 +50,9 @@ class MdsTrack(SectorTrack):
 
 class MdsImage(SectorContainer):
 
-    def open_track(self, track):
+    def _open_alone(self, track):
         if not track.more_files or track.data_offset is None:
-            return super().open_track(track)
+            return super()._open_alone(track)
         parts, first, offset, left = [], 0, track.offset, track.blocks
         for name in track.files:
             try:
@@ -59,7 +60,7 @@ class MdsImage(SectorContainer):
             except OSError as e:
                 raise ImageError('cannot open %s: %s' % (name, e.strerror))
             blocks = there if left is None else min(there, left)
-            parts.append((first, partial(super().open_track, SectorTrack(**dict(
+            parts.append((first, partial(super()._open_alone, SectorTrack(**dict(
                 ((field, getattr(track, field)) for field in SectorTrack.FIELDS),
                 file=name, offset=offset, blocks=blocks)))))
             first, offset = first + blocks, 0
@@ -128,7 +129,7 @@ class MdsFormat(IndexFormat):
                     file=names[0] if names else path, more_files=tuple(names[1:]),
                     address=start_sector, sector_size=sector_size,
                     data_offset=data_offset,
-                    offset=start_offset, blocks=length))
+                    offset=start_offset, blocks=length, session=s + 1))
         return tracks
 
     def _data_file(self, path, index, footer):

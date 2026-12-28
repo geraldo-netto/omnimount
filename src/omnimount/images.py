@@ -37,32 +37,24 @@ def track_mounts(key, mounts):
             if name.startswith(key + ' (track ') and name.endswith(')')]
 
 
-def select_track(container, number=None):
-    """The data track to mount: the one asked for, or else the first."""
+def candidates(container, number=None):
+    """The data tracks to try in turn: the one asked for, or else those the
+    container would have mounted."""
     if number is not None:
         chosen = [t for t in container.tracks if t.number == number]
         if not chosen:
             raise ImageError('the image has no track %d' % number)
         if not chosen[0].is_data:
             raise ImageError('track %d is %s, not a data track' % (number, chosen[0].kind))
-        return chosen[0]
-    main = container.main_track()
-    if main is not None:
-        return main
-    for track in container.tracks:
-        if track.is_data:
-            return track
-    raise ImageError('the image has no data track (audio only?)')
+        return chosen[:1]
+    main = container.main_tracks()
+    if not main:
+        raise ImageError('the image has no data track (audio only?)')
+    return main
 
 
-def open_image(path, track_number=None):
-    """Open the image at `path` down to its filesystem.  Raises ImageError."""
-    fmt, key = containers.identify(path)
-    if not os.path.isfile(key):
-        raise ImageError(('not a file: %s' if os.path.exists(key) else 'no such file: %s') % path)
-    container = fmt.open(key)
-    track = select_track(container, track_number)
-    usual = track_number is None or track == select_track(container)
+def _open_volume(container, track):
+    """(BlockSource, Volume) of a track.  Raises ImageError."""
     source = container.open_track(track)
     try:
         volume = filesystems.open_volume(source, track)
@@ -78,5 +70,25 @@ def open_image(path, track_number=None):
     except BaseException:
         source.close()
         raise
+    return source, volume
+
+
+def open_image(path, track_number=None):
+    """Open the image at `path` down to its filesystem.  Raises ImageError."""
+    fmt, key = containers.identify(path)
+    if not os.path.isfile(key):
+        raise ImageError(('not a file: %s' if os.path.exists(key) else 'no such file: %s') % path)
+    container = fmt.open(key)
+    tracks = candidates(container, track_number)
+    usual = track_number is None or tracks[0] == candidates(container)[0]
+    refusal = None
+    for track in tracks:
+        try:
+            source, volume = _open_volume(container, track)
+            break
+        except ImageError as e:
+            refusal = refusal or e
+    else:
+        raise refusal
     return OpenedImage(key, mount_name(key, None if usual else track.number),
                        track, source, volume)

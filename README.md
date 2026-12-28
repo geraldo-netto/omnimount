@@ -134,7 +134,9 @@ left in place on unmount.
 
 ### Tracks
 
-By default the first data track is mounted, or for a GD-ROM the game area.
+By default the first data track is mounted, or for a GD-ROM the game area. Of a
+disc that was written in several sessions it is that of the last session, as
+Linux does with the disc itself: it shows the files of the earlier ones too.
 `--track N` picks another one. Different tracks of one image can be mounted at
 the same time; each gets its own folder, such as `~/Discs/Game (track 3)`.
 

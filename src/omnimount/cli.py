@@ -162,7 +162,8 @@ def main(argv=None):
     p.add_argument('mountpoint', nargs='?',
                    help='existing empty directory (default: ~/Discs/<image name>)')
     p.add_argument('-t', '--track', type=int,
-                   help="data track to mount (default: the first, or a GD-ROM's game area)")
+                   help="data track to mount (default: the first of the last session, or a "
+                        "GD-ROM's game area)")
     p.add_argument('-f', '--foreground', action='store_true',
                    help='stay attached to the terminal until unmounted')
     p.add_argument('--open', action='store_true', help='open the file manager on the result')

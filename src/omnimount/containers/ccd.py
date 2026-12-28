@@ -82,7 +82,8 @@ class CloneCdFormat(IndexFormat):
                 is_data=is_data, file=image, address=entry['PLBA'], sector_size=2352,
                 data_offset=(24 if mode == 2 else 16) if is_data else None,
                 offset=(position + gap) * 2352,
-                blocks=None if length is None else max(0, length - gap)))
+                blocks=None if length is None else max(0, length - gap),
+                session=entry.get('SESSION', 1)))
             if length is None:
                 break
             position += length

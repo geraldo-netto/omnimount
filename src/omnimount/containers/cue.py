@@ -15,7 +15,8 @@ from collections import OrderedDict
 from ..api import ImageError
 from .gdi import HIGH_DENSITY, GdRom
 from .indexed import IndexFormat, find_data_file, frames, read_text
-from .sectors import SectorContainer, SectorTrack, user_data_offset
+from .sectorimage import SectorContainer
+from .sectors import SectorTrack, user_data_offset
 
 # Without quotes a name goes on up to the word for the file's type, if there is one.
 FILE = re.compile(r'\s*FILE\s+(?:"([^"]*)"|(\S.*?)'
@@ -129,6 +130,7 @@ class CueSheetFormat(IndexFormat):
 
         tracks = [SectorTrack(number=e.number, kind=e.mode, is_data=e.data_offset is not None,
                               file=e.path, address=e.address, sector_size=e.sector_size,
-                              data_offset=e.data_offset, offset=e.offset, blocks=e.blocks)
+                              data_offset=e.data_offset, offset=e.offset, blocks=e.blocks,
+                              session=1)
                   for e in entries]
         return tracks, high_density

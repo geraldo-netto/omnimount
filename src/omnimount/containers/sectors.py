@@ -11,7 +11,7 @@ import errno
 import os
 from abc import abstractmethod
 
-from ..api import BLOCK, BlockSource, Container, ImageError, Track
+from ..api import BLOCK, BlockSource, ImageError, Track
 
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'   # start of every raw data sector
 
@@ -24,6 +24,7 @@ class SectorTrack(Track):
         'data_offset',    # int: where the user data starts in a sector; None: there is none
         'offset',         # int: byte offset of the track's first sector in the file
         'blocks',         # int: length in sectors; None: up to the end of the file
+        'session',        # int: the session it was written in
     )
 
     @property
@@ -136,26 +137,3 @@ class SectorFileSource(BoundedSource):
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
-
-
-class SectorContainer(Container):
-    """An image whose tracks are all SectorTracks, whatever index describes them."""
-
-    def __init__(self, path, tracks):
-        self.path = path
-        self.tracks = tracks
-
-    def open_track(self, track):
-        if track.data_offset is None:
-            raise ImageError('track %d is %s, not a data track' % (track.number, track.kind))
-        fd = open_readonly(track.file)
-        data_offset = track.data_offset
-        try:
-            if track.sector_size >= 2352:
-                # The sector header knows better than any index whether the user
-                # data starts after 16 bytes (mode 1) or 24 (mode 2 XA).
-                data_offset = header_data_offset(os.pread(fd, 16, track.offset)) or data_offset
-        except OSError as e:
-            os.close(fd)
-            raise ImageError('cannot read %s: %s' % (track.file, e.strerror))
-        return SectorFileSource(fd, track.offset, track.sector_size, data_offset, track.blocks)

@@ -14,7 +14,7 @@ from abc import abstractmethod
 from contextlib import contextmanager
 
 from ..api import ContainerFormat, ImageError
-from .sectors import SectorContainer
+from .sectorimage import SectorContainer
 
 DATA_SUFFIXES = ('.bin', '.img', '.iso', '.raw')
 

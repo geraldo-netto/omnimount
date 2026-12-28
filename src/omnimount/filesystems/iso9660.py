@@ -128,7 +128,9 @@ class IsoVolume(Volume):
     def _blocks(self, lba, size, offset=0):
         """Read `size` bytes starting `offset` bytes into block `lba`."""
         if lba < self.base:
-            raise OSError(errno.EIO, 'block before the start of the track')
+            if self.source.earlier is None:
+                raise OSError(errno.EIO, 'block before the start of the track')
+            return self.source.earlier.read(lba * BLOCK + offset, size)
         return self.source.read((lba - self.base) * BLOCK + offset, size)
 
     def _extent(self, lba, size, offset=0):

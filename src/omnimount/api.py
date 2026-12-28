@@ -78,6 +78,11 @@ class BlockSource(ABC):
     implementation's business; callers only ever see user data.
     """
 
+    # For a track of a later session: a BlockSource with the data of the sessions
+    # before it, whose block 0 is that of the disc, or None.  The filesystem
+    # written last also lists the files of those, by where they are on the disc.
+    earlier = None
+
     @property
     @abstractmethod
     def layout(self) -> str:
@@ -108,10 +113,10 @@ class Container(ABC):
     def open_track(self, track: Track) -> BlockSource:
         """Open one of `self.tracks` for reading.  Raises ImageError."""
 
-    def main_track(self) -> Optional[Track]:
-        """The track to use when the user does not choose one.  None, the
-        default, means the first data track."""
-        return None
+    def main_tracks(self) -> Sequence[Track]:
+        """The tracks to look for a filesystem on when the user does not choose
+        one, in this order.  By default that is the first data track."""
+        return [track for track in self.tracks if track.is_data][:1]
 
 
 class ContainerFormat(ABC):

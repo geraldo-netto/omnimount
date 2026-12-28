@@ -21,7 +21,8 @@ from functools import partial
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file, names_in, peek_text, read_text
-from .sectors import SectorContainer, SectorTrack, user_data_offset
+from .sectorimage import SectorContainer
+from .sectors import SectorTrack, user_data_offset
 from .spans import open_span
 
 HIGH_DENSITY = 45000
@@ -34,9 +35,8 @@ class HighDensityArea:
     def _high_density(self):
         return [t for t in self.tracks if t.is_data and t.address >= HIGH_DENSITY]
 
-    def main_track(self):
-        area = self._high_density()
-        return area[0] if area else None
+    def main_tracks(self):
+        return self._high_density()[:1] or super().main_tracks()
 
     def open_track(self, track):
         area = self._high_density()
@@ -82,7 +82,7 @@ class GdiFormat(IndexFormat):
                 is_data=is_data, file=find_data_file(path, m.group(5) or m.group(6) or ''),
                 address=address, sector_size=sector_size,
                 data_offset=user_data_offset('MODE1' if is_data else 'AUDIO', sector_size),
-                offset=int(m.group(7)), blocks=None))
+                offset=int(m.group(7)), blocks=None, session=1))
         if not tracks:
             raise ImageError('%s lists no tracks' % os.path.basename(path))
         return tracks

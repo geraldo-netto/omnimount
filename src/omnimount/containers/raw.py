@@ -10,7 +10,8 @@ sector size worked out from the contents.
 import os
 
 from ..api import ContainerFormat, ImageError
-from .sectors import SYNC, SectorContainer, SectorTrack, detect_layout, open_readonly
+from .sectorimage import SectorContainer
+from .sectors import SYNC, SectorTrack, detect_layout, open_readonly
 
 
 class RawImageFormat(ContainerFormat):
@@ -42,4 +43,5 @@ class RawImageFormat(ContainerFormat):
         sector_size, data_offset = layout
         return SectorContainer(path, [SectorTrack(
             number=1, kind='raw image', is_data=True, file=path, address=0,
-            sector_size=sector_size, data_offset=data_offset, offset=0, blocks=None)])
+            sector_size=sector_size, data_offset=data_offset, offset=0, blocks=None,
+            session=1)])

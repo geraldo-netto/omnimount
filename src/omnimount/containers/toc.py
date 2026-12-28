@@ -138,6 +138,6 @@ class CdrdaoFormat(IndexFormat):
                 number=number, kind=e.mode, is_data=has_data, file=data_file,
                 address=disc_address + e.start, sector_size=e.stride,
                 data_offset=e.data_offset if has_data else None,
-                offset=offset, blocks=blocks))
+                offset=offset, blocks=blocks, session=1))      # a .toc has just one
             disc_address += e.length()
         return tracks

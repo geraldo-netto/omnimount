@@ -23,7 +23,8 @@ import os
 import struct
 
 from ..api import ContainerFormat, ImageError
-from .sectors import SectorContainer, SectorTrack, user_data_offset
+from .sectorimage import SectorContainer
+from .sectors import SectorTrack, user_data_offset
 
 # mode code -> (name, sector size without subchannel data, bytes of subchannel data)
 MODES = {
@@ -96,7 +97,7 @@ class NeroFormat(ContainerFormat):
                 number=len(tracks) + 1, kind='%s/%d' % (name, stride), is_data=data_offset is not None,
                 file=path, address=address, sector_size=stride,
                 data_offset=data_offset,
-                offset=offset, blocks=length // stride))
+                offset=offset, blocks=length // stride, session=1))
 
         at = 0
         while at + 8 <= len(chunks):

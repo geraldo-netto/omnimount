@@ -43,7 +43,7 @@ from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFor
 from omnimount.filesystems.highsierra import HighSierra            # noqa: E402
 from omnimount.fuse import FuseServer                              # noqa: E402
 from omnimount.filesystems.iso9660 import Iso9660                  # noqa: E402
-from omnimount.images import image_key, open_image, select_track   # noqa: E402
+from omnimount.images import candidates, image_key, open_image     # noqa: E402
 
 OMNIMOUNT = os.environ.get('OMNIMOUNT_BIN') or os.path.join(ROOT, 'omnimount')  # command under test
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
@@ -309,7 +309,7 @@ class ContainerCase(unittest.TestCase):
     def open(self, name, number=None):
         fmt, key = containers.identify(image(name))
         container = fmt.open(key)
-        chosen = select_track(container, number)
+        chosen = candidates(container, number)[0]
         return container, chosen, container.open_track(chosen)
 
 
@@ -518,6 +518,30 @@ class AwkwardImages(ContainerCase):
 # CloneCD
 # --------------------------------------------------------------------------
 
+def two_sessions():
+    """(first session, block number the second starts at, second session): the
+    tree "simple" and then what is in "added", in the way a disc is added to."""
+    if 'later' not in ISO:
+        write(os.path.join(T, 'added/new.txt'), 'new\n')
+        write(os.path.join(T, 'added/more/new.bin'), os.urandom(9000))
+        genisoimage('first', 'simple', '-R', '-V', 'FIRST')
+        genisoimage('later', 'added', '-R', '-V', 'LATER', '-M', os.path.join(T, 'first.iso'),
+                    '-C', '0,%d' % (len(ISO['first']) // BLOCK + 11400))
+        for tree in ('simple', 'added'):
+            shutil.copytree(os.path.join(T, tree), os.path.join(T, 'both'), dirs_exist_ok=True)
+    return ISO['first'], len(ISO['first']) // BLOCK + 11400, ISO['later']
+
+
+def check_sessions(case, name):
+    """An image of the two sessions shows both by default, the first on request."""
+    for number, label, tree, called in ((None, 'LATER', 'both', ''), (2, 'LATER', 'both', ''),
+                                        (1, 'FIRST', 'simple', ' (track 1)')):
+        opened = open_image(image(name), number)
+        case.assertEqual((opened.name, opened.volume.label), (image(name) + called, label))
+        case.assertEqual(describe_volume(opened.volume), describe_dir(os.path.join(T, tree)))
+        opened.source.close()
+
+
 def ccd_text(sessions):
     """A .ccd index.  `sessions` is a list of (tracks, lead-out address); a track
     is (number, control, address, mode, index 0, index 1)."""
@@ -562,8 +586,14 @@ def build_clonecd():
     write(image('clone2.ccd'), ccd_text([
         ([(1, 0, 0, 0, None, 0)], 40),
         ([(2, 4, 12000, 1, None, 12000)], 12000 + len(ISO['session2']) // BLOCK)]))
+    first, second, later = two_sessions()
+    write(image('added.img'), raw_sectors(first, 1) + raw_sectors(later, 1))
+    write(image('added.ccd'), ccd_text([
+        ([(1, 4, 0, 1, None, 0)], len(first) // BLOCK),
+        ([(2, 4, second, 1, None, second)], second + len(later) // BLOCK)]))
     write(image('notclone.ccd'), 'something else entirely')
-    LAYOUTS.extend([('clone.ccd', 'rich'), ('clonemix.img', 'rich'), ('clone2.ccd', 'rich')])
+    LAYOUTS.extend([('clone.ccd', 'rich'), ('clonemix.img', 'rich'), ('clone2.ccd', 'rich'),
+                    ('added.ccd', 'both')])
 
 
 class CloneCD(ContainerCase):
@@ -588,6 +618,21 @@ class CloneCD(ContainerCase):
         self.assertEqual((chosen.number, chosen.address, chosen.offset), (2, 12000, 40 * 2352))
         self.check_source(source, ISO['session2'])
 
+    def test_disc_that_was_added_to(self):
+        check_sessions(self, 'added.ccd')
+
+    def test_later_session_without_a_filesystem(self):
+        first, second, _ = two_sessions()
+        write(image('nothing.img'), raw_sectors(first, 1) + os.urandom(2352 * 300))
+        write(image('nothing.ccd'), ccd_text([
+            ([(1, 4, 0, 1, None, 0)], len(first) // BLOCK),
+            ([(2, 4, second, 1, None, second)], second + 300)]))
+        opened = open_image(image('nothing.ccd'))
+        self.assertEqual((opened.name, opened.track.number), (image('nothing.ccd'), 1))
+        opened.source.close()
+        with self.assertRaisesRegex(ImageError, 'no filesystem .*track 2'):
+            open_image(image('nothing.ccd'), 2)
+
     def test_claims(self):
         self.assertEqual(image_key(image('clone.img')), image('clone.ccd'))
         self.assertEqual(containers.image_of(image('clone.ccd')), image('clone.ccd'))
@@ -601,19 +646,24 @@ class CloneCD(ContainerCase):
 # Alcohol 120%
 # --------------------------------------------------------------------------
 
-def mds_bytes(tracks, name='*.mdf', wide=False, medium=0, more=()):
-    """An .mds index for one session.  A track is a dict with point, mode,
+def mds_bytes(tracks, name='*.mdf', wide=False, medium=0, more=(), sessions=1):
+    """An .mds index, all sessions but the first with one track.  A track is a dict with point, mode,
     subchannel, sector_size, start_sector, start_offset and length (None: no
     extra block; on a DVD the length stands where the block would be named).
     `more` are the files after the first when it is split."""
     blocks = [dict(point=p, mode=0, subchannel=0, sector_size=0, start_sector=0,
                    start_offset=0, length=None) for p in (0xa0, 0xa1, 0xa2)] + tracks
-    extra_at = 88 + 24 + 80 * len(blocks)
+    blocks_at = 88 + 24 * sessions
+    extra_at = blocks_at + 80 * len(blocks)
     footer_at = extra_at + 8 * len(blocks)
     name_at = footer_at + 16 * (1 + len(more))
-    out = bytearray(struct.pack('<16s2BHH58xII', b'MEDIA DESCRIPTOR', 1, 5, medium, 1, 88, 0))
+    out = bytearray(struct.pack('<16s2BHH58xII', b'MEDIA DESCRIPTOR', 1, 5, medium, sessions, 88, 0))
     assert len(out) == 88
-    out += struct.pack('<iiHBBHHII', -150, 0, 1, len(blocks), 3, 1, len(tracks), 0, 112)
+    for session in range(sessions):
+        before = len(blocks) - sessions + session if session else 0
+        count = 1 if session else len(blocks) - sessions + 1
+        out += struct.pack('<iiHBBHHII', -150, 0, session + 1, count, 3, 1, len(tracks), 0,
+                           blocks_at + 80 * before)
     for i, t in enumerate(blocks):
         is_track = t['point'] < 99
         extra = extra_at + 8 * i if t['length'] is not None else 0
@@ -650,6 +700,13 @@ def build_alcohol():
     write(image('alcoholdvd.mds'), mds_bytes([dict(
         point=1, mode=0x02, subchannel=0, sector_size=2048, start_sector=0, start_offset=0,
         length=None)], name='alcohol dvd.mdf', wide=True))
+    first, second, later = two_sessions()
+    write(image('mdsadded.mdf'), raw_sectors(first, 1) + raw_sectors(later, 1))
+    write(image('mdsadded.mds'), mds_bytes([
+        dict(point=1, mode=0xaa, subchannel=0, sector_size=2352, start_sector=0, start_offset=0,
+             length=len(first) // BLOCK),
+        dict(point=2, mode=0xaa, subchannel=0, sector_size=2352, start_sector=second,
+             start_offset=len(first) // BLOCK * 2352, length=len(later) // BLOCK)], sessions=2))
     write(image('truncated.mds'), mds_bytes([dict(
         point=1, mode=0xaa, subchannel=0, sector_size=2352, start_sector=0, start_offset=0,
         length=n)])[:150])
@@ -683,6 +740,9 @@ class Alcohol(ContainerCase):
         self.assertEqual(containers.image_of(image('alcohol.mds')), image('alcohol.mds'))
         write(image('other.mds'), b'not an index at all')
         self.assertIsNone(containers.image_of(image('other.mds')))
+
+    def test_disc_that_was_added_to(self):
+        check_sessions(self, 'mdsadded.mds')
 
     def test_dvd_that_states_its_length(self):
         for medium in (0x10, 0x12):
@@ -1374,7 +1434,7 @@ class Chd(ContainerCase):
     def read_fixture(self, name, expected, number=None, gap=None):
         fmt, key = containers.identify(fixture(name))
         container = fmt.open(key)
-        chosen = select_track(container, number)
+        chosen = candidates(container, number)[0]
         source = container.open_track(chosen)
         data = source.read(0, expected[0])
         if gap:                         # between two tracks; zeros in what `expected` is of
@@ -1645,7 +1705,7 @@ class Chd(ContainerCase):
     def test_file_is_closed_with_the_last_of_its_tracks(self):
         fmt, key = containers.identify(fixture('gdrom.chd'))
         container = fmt.open(key)
-        game, low = container.open_track(select_track(container)), \
+        game, low = container.open_track(candidates(container)[0]), \
             container.open_track(container.tracks[0])
         held = low.chd
         game.close()                                    # both of its tracks
