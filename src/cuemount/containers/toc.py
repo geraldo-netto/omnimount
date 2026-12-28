@@ -17,7 +17,7 @@ import os
 import re
 
 from ..api import ImageError
-from .indexed import IndexFormat, find_data_file, frames, read_text
+from .indexed import IndexFormat, find_data_file, frames, peek_text, read_text
 from .sectors import SectorTrack
 
 HEADER = re.compile(r'^\s*(CD_DA|CD_ROM_XA|CD_ROM|CD_I)\b', re.M)
@@ -91,11 +91,7 @@ class CdrdaoFormat(IndexFormat):
         # Other programs use .toc as well, for unrelated files.
         if not path.lower().endswith(self.index_suffix):
             return False
-        try:
-            with open(path, 'rb') as f:
-                return bool(HEADER.search(f.read(1 << 16).decode('latin-1')))
-        except OSError:
-            return False
+        return bool(HEADER.search(peek_text(path, 1 << 16)))
 
     def parse(self, path):
         entries, cur = [], None

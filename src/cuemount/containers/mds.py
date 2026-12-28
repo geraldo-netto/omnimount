@@ -49,7 +49,7 @@ class MdsFormat(IndexFormat):
             raise ImageError('%s is not an Alcohol 120%% index' % os.path.basename(path))
         try:
             tracks = self._tracks(path, index)
-        except (struct.error, IndexError):
+        except (struct.error, IndexError, ValueError):
             raise ImageError('%s is damaged' % os.path.basename(path))
         if not tracks:
             raise ImageError('%s lists no tracks' % os.path.basename(path))
@@ -64,7 +64,7 @@ class MdsFormat(IndexFormat):
             blocks, = struct.unpack_from('<I', index, session_blocks + 24 * s + 20)
             for at in range(blocks, blocks + 80 * count, 80):
                 mode, subchannel, _, _, point = struct.unpack_from('<5B', index, at)
-                if not 0 < point < 99:
+                if not 1 <= point <= 99:
                     continue                    # lead-in entries, not tracks
                 extra, sector_size = struct.unpack_from('<IH', index, at + 12)
                 start_sector, start_offset, files, footer = \

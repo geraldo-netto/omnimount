@@ -3,6 +3,7 @@ in a module here and add it to FORMATS."""
 
 import os
 
+from ..api import ImageError
 from .ccd import CloneCdFormat
 from .cue import CueSheetFormat
 from .gdi import GdiFormat
@@ -18,6 +19,10 @@ FORMATS = (CueSheetFormat(), CloneCdFormat(), MdsFormat(), GdiFormat(), CdrdaoFo
            NeroFormat(), RAW)
 
 
+# Every ending a file that is part of an image can have.
+SUFFIXES = tuple(sorted(set(suffix for fmt in FORMATS for suffix in fmt.suffixes)))
+
+
 def identify(path):
     """Return (format, canonical image path) for the file at `path`.
 
@@ -25,23 +30,35 @@ def identify(path):
     opening it gives a proper error or, for a plain .iso, just works.
     """
     real = os.path.realpath(path)
-    for fmt in FORMATS:
-        key = fmt.claim(real)
-        if key:
-            return fmt, key
+    if os.path.isfile(real):        # nothing else is an image, and reading a pipe would hang
+        for fmt in FORMATS:
+            key = fmt.claim(real)
+            if key:
+                return fmt, key
     return RAW, real
 
 
 def image_of(path):
     """The canonical path of the image `path` belongs to, or None when it does
-    not look like one.  For file managers deciding whether to offer mounting:
-    cheap, never raises, and silent about plain .iso files that the desktop
-    already knows how to mount."""
-    real = os.path.realpath(path)
-    lower = real.lower()
-    for fmt in FORMATS:
-        if lower.endswith(tuple(fmt.suffixes)):
+    not look like one that can be mounted.  For file managers deciding whether
+    to offer mounting: cheap, never raises, and silent about plain .iso files
+    that the desktop already knows how to mount, and about images with nothing
+    but audio on them.  The path is the one identify() gives."""
+    try:
+        real = os.path.realpath(path)
+        if not real.lower().endswith(SUFFIXES) or not os.path.isfile(real):
+            return None
+        for fmt in FORMATS:
             key = fmt.claim(real)
             if key:
-                return key
+                return key if _has_data(fmt, key) else None
+    except Exception:
+        pass
     return None
+
+
+def _has_data(fmt, key):
+    try:
+        return any(track.is_data for track in fmt.open(key).tracks)
+    except ImageError:
+        return True                 # offer it all the same: mounting will say what is wrong

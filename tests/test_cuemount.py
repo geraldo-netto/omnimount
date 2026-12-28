@@ -252,6 +252,16 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(TypeError):
                 incomplete()
 
+    def test_tracks_are_values(self):
+        self.assertEqual(track(5), track(5))
+        self.assertNotEqual(track(5), track(6))
+        self.assertEqual(len({track(5), track(5), track(6)}), 2)
+        self.assertIn('address=5', repr(track(5)))
+        with self.assertRaises(AttributeError):
+            track().address = 1
+        with self.assertRaises(TypeError):
+            Track(number=1)
+
     def test_api_module_stands_alone(self):
         code = ('import sys; sys.path.insert(0, %r); import cuemount.api; '
                 'extra = [m for m in sys.modules if m.startswith("cuemount.")'
@@ -351,7 +361,8 @@ class Containers(ContainerCase):
                                ('cooked.iso', 'cooked.cue'), ('bare.img', 'bare.img'),
                                ('bare.iso', None),            # the desktop mounts these itself
                                ('mode1.scram', None), ('audio.bin', None),   # its cue has another name
-                               ('missing.bin', None)):
+                               ('missing.bin', None),
+                               ('audioonly.cue', None)):      # nothing on it to mount
             self.assertEqual(containers.image_of(image(name)), expected and image(expected), name)
         for fmt in containers.FORMATS:
             self.assertTrue(all(s == s.lower() and s.startswith('.') for s in fmt.suffixes))
@@ -368,6 +379,72 @@ class Containers(ContainerCase):
         with self.assertRaisesRegex(ImageError, 'no filesystem found'):
             write(image('junk.bin'), SYNC + bytes([0, 0, 0, 1]) + os.urandom(2352 * 40))
             open_image(image('junk.bin'))
+
+
+@fixtures
+def build_awkward():
+    """Images as they come from other systems, and broken ones (all in odd/)."""
+    plain = raw_sectors(ISO['plain'], 1)
+    cue = 'FILE "%s" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n'
+    write(image('odd/data/sub.bin'), plain)
+    write(image('odd/sub.cue'), cue % 'Data\\Sub.BIN')         # a folder, the wrong case
+    write(image('odd/wide.bin'), plain)
+    write(image('odd/wide.cue'), (cue % 'wide.bin').encode('utf-16'))
+    write(image('odd/widele.cue'), (cue % 'wide.bin').encode('utf-16-le'))   # no byte order mark
+    write(image('odd/Multi (Track 1).BIN'), plain)
+    write(image('odd/Multi (Track 2).BIN'), os.urandom(2352 * 20))
+    write(image('odd/multi.cue'),
+          cue % 'multi (track 1).bin' +
+          'FILE "multi (track 2).bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n')
+    write(image('odd/named.mdf'), plain)                       # not what a cue's file is called
+    write(image('odd/named.cue'), cue % 'named.mdf')
+    write(image('odd/album.cue'), 'FILE "album.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n')
+    write(image('odd/noname.bin'), plain)
+    write(image('odd/noname.cue'), cue % '')
+    write(image('odd/loose.mdf'), plain)
+    write(image('odd/loose.mds'), mds_bytes([dict(
+        point=1, mode=0xaa, subchannel=0, sector_size=2352, start_sector=0, start_offset=0,
+        length=10)])[:-1])                                     # the name never ends
+    write(image('odd/tiny.bin'), SYNC)
+
+
+class AwkwardImages(ContainerCase):
+
+    def test_cue_names_a_file_in_a_folder(self):
+        _, chosen, source = self.open('odd/sub.cue')
+        self.assertEqual(chosen.file, image('odd/data/sub.bin'))
+        self.check_source(source, ISO['plain'])
+
+    def test_cue_in_utf16(self):
+        for name in ('odd/wide.cue', 'odd/widele.cue'):
+            _, chosen, source = self.open(name)
+            self.assertEqual(chosen.file, image('odd/wide.bin'), name)
+            self.check_source(source, ISO['plain'])
+
+    def test_file_manager_and_command_agree_on_the_image(self):
+        for name, expected in (('odd/Multi (Track 1).BIN', 'odd/multi.cue'),
+                               ('odd/Multi (Track 2).BIN', 'odd/multi.cue'),
+                               ('odd/named.mdf', 'odd/named.cue'),
+                               ('odd/wide.bin', 'odd/wide.cue'),
+                               ('odd/data/sub.bin', 'odd/data/sub.bin')):
+            self.assertEqual(image_key(image(name)), image(expected), name)
+            self.assertEqual(containers.image_of(image(name)), image(expected), name)
+
+    def test_audio_only_images_are_not_offered(self):
+        self.assertIsNone(containers.image_of(image('odd/album.cue')))
+        self.assertEqual(image_key(image('odd/album.cue')), image('odd/album.cue'))
+
+    def test_broken_indexes_claim_nothing_and_fail_politely(self):
+        for name in ('odd/noname.bin', 'odd/loose.mdf'):
+            self.assertEqual(image_key(image(name)), image(name), name)       # a bare image
+            self.assertEqual(containers.image_of(image(name)), image(name), name)
+        for name, message in (('odd/noname.cue', 'does not name its data file'),
+                              ('odd/loose.mds', 'is damaged'),
+                              ('odd/tiny.bin', 'does not look like a CD image')):
+            with self.assertRaisesRegex(ImageError, message):
+                open_image(image(name))
+        self.assertIsNone(containers.image_of(os.path.join(T, 'img')))       # a folder
+        self.assertEqual(image_key(os.path.join(T, 'img')), os.path.join(T, 'img'))
 
 
 # --------------------------------------------------------------------------
@@ -819,7 +896,15 @@ class Iso9660Volumes(unittest.TestCase):
         volume = self.volume('session2', address=12000)
         self.assertEqual(volume.base, 12000)
         self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'rich')))
-        self.assertIsNone(Iso9660().open(MemorySource(ISO['session2']), track(0)))
+        # the volume itself tells where it starts, when the image has the address wrong
+        self.assertEqual(self.volume('session2', address=0).base, 12000)
+        self.assertEqual(self.volume('session2', address=600).base, 12000)
+
+    def test_other_block_sizes_are_refused(self):
+        iso = bytearray(ISO['plain'])
+        struct.pack_into('<H', iso, 16 * BLOCK + 128, 512)
+        with self.assertRaisesRegex(ImageError, '512-byte blocks'):
+            Iso9660().open(MemorySource(bytes(iso)), track())
 
     def test_file_in_several_extents(self):
         iso = bytearray(ISO['plain'])
@@ -998,8 +1083,8 @@ class HighSierraVolumes(ContainerCase):
 # --------------------------------------------------------------------------
 
 def run(*args, **kw):
-    return subprocess.run([CUEMOUNT, *args], capture_output=True, text=True,
-                          env=dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs')), **kw)
+    kw.setdefault('env', dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs')))
+    return subprocess.run([CUEMOUNT, *args], capture_output=True, text=True, **kw)
 
 
 def mounted(path):
@@ -1085,6 +1170,72 @@ class Mounting(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'discs'))))
         self.assertTrue(wait_until(lambda: not self.servers(image('mode1.cue'))))
 
+    def test_remount_outlives_a_server_that_was_detached_with_files_open(self):
+        mountpoint = self.mount(image('mode1.cue'))
+        with open(os.path.join(mountpoint, 'run.sh'), 'rb'):
+            self.assertEqual(run('unmount', '-z', image('mode1.cue')).returncode, 0)
+            self.assertEqual(self.mount(image('mode1.cue')), mountpoint)
+            self.assertEqual(len(self.servers(image('mode1.cue'))), 4)
+        # With the file closed the first server ends; the second mount is not its to tidy.
+        self.assertTrue(wait_until(lambda: len(self.servers(image('mode1.cue'))) == 2))
+        self.assertTrue(mounted(mountpoint))
+        self.assertTrue(os.path.exists(os.path.join(mountpoint, 'run.sh')))
+
+    def test_mounting_twice_at_once_gives_one_mount(self):
+        env = dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs'))
+        procs = [subprocess.Popen([CUEMOUNT, 'mount', image('cooked.cue')], env=env,
+                                  stdout=subprocess.PIPE, text=True) for _ in range(5)]
+        self.assertEqual({p.communicate()[0] for p in procs},
+                         {os.path.join(T, 'discs', 'cooked') + '\n'})
+        self.assertEqual(len(run('list').stdout.splitlines()), 1)
+
+    def test_tracks_of_one_image_mount_side_by_side(self):
+        write(image('twodata.cue'),
+              'FILE "cooked.iso" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n'
+              'FILE "mode1.bin" BINARY\n  TRACK 02 MODE1/2352\n    INDEX 01 00:00:00\n')
+        first = self.mount(image('twodata.cue'))
+        second = self.mount('-t', '2', image('twodata.cue'))
+        self.assertEqual((first, second), (os.path.join(T, 'discs', 'twodata'),
+                                           os.path.join(T, 'discs', 'twodata (track 2)')))
+        self.assertEqual(describe_dir(first), describe_dir(os.path.join(T, 'simple')))
+        self.assertEqual(describe_dir(second), describe_dir(os.path.join(T, 'rich')))
+        self.assertEqual(self.mount('-t', '1', image('twodata.cue')), first)   # the usual one
+        self.assertIn('mounted at:  ' + second, run('info', '-t', '2', image('twodata.cue')).stdout)
+        for left in (second, None):            # by image: the usual track, then what is left
+            self.assertEqual(run('unmount', image('twodata.cue')).returncode, 0)
+            self.assertEqual([line.split('\t')[1] for line in run('list').stdout.splitlines()],
+                             [left] if left else [])
+
+    def test_given_mount_point_must_be_empty_and_stays_the_only_one(self):
+        full, mountpoint = os.path.join(T, 'full'), os.path.join(T, 'mnt2')
+        write(os.path.join(full, 'file'))
+        os.makedirs(mountpoint, exist_ok=True)
+        refused = run('mount', image('cooked.cue'), full)
+        self.assertEqual((refused.returncode, 'not empty' in refused.stderr), (1, True))
+        self.assertEqual(self.mount(image('cooked.cue'), mountpoint), mountpoint)
+        again = run('mount', image('cooked.cue'), os.path.join(T, 'full'))
+        self.assertEqual(again.returncode, 1)
+        self.assertIn('already mounted at ' + mountpoint, again.stderr)
+
+    def test_mount_root_given_as_a_relative_path(self):
+        env = dict(os.environ, CUEMOUNT_ROOT='relative discs')
+        result = run('mount', image('cooked.cue'), env=env, cwd=T)
+        self.assertEqual(result.stdout, os.path.join(T, 'relative discs', 'cooked') + '\n',
+                         result.stderr)
+        self.assertEqual(run('unmount', image('cooked.cue')).returncode, 0)
+        self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'relative discs'))))
+
+    def test_foreground_mount_ends_with_the_unmount(self):
+        env = dict(os.environ, CUEMOUNT_ROOT=os.path.join(T, 'discs'))
+        proc = subprocess.Popen([CUEMOUNT, 'mount', '-f', image('cooked.cue')], env=env,
+                                stdout=subprocess.PIPE, text=True)
+        mountpoint = proc.stdout.readline().strip()            # printed once it is mounted
+        self.assertTrue(os.path.exists(os.path.join(mountpoint, 'readme.txt')))
+        self.assertEqual(run('unmount', mountpoint).returncode, 0)
+        self.assertEqual(proc.wait(timeout=10), 0)
+        proc.stdout.close()
+        self.assertFalse(os.path.exists(os.path.join(T, 'discs')))
+
     def test_failures_are_reported(self):
         for args, message in ((('mount', image('audioonly.cue')), 'no data track'),
                               (('mount', image('mode1.scram')), 'does not look like a CD image'),
@@ -1153,7 +1304,7 @@ class NemoExtension(unittest.TestCase):
         self.assertEqual(self.labels(image('mode1.cue')), ['Mount Disc Image'])
         self.assertEqual(self.labels(image('mode1.bin')), ['Mount Disc Image'])
         self.assertEqual(self.labels(image('bare.img')), ['Mount Disc Image'])
-        for other in ('bare.iso', 'mode1.scram', 'missing.cue.txt'):
+        for other in ('bare.iso', 'mode1.scram', 'missing.cue.txt', 'audioonly.cue'):
             self.assertEqual(self.labels(image(other)), [], other)
         self.assertEqual(self.labels(os.path.join(T, 'img')), [])                   # a folder
         self.assertEqual(self.labels(image('mode1.cue'), image('mode2.cue')), [])   # two files

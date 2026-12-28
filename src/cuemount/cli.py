@@ -8,7 +8,7 @@ import sys
 
 from . import mounting
 from .api import BLOCK, ImageError
-from .images import image_key, open_image
+from .images import image_key, open_image, track_mounts
 
 
 def open_folder(path):
@@ -20,27 +20,43 @@ def open_folder(path):
 
 
 def cmd_mount(args):
+    strays = mounting.inherited_descriptors()
     image = open_image(args.image, args.track)
+    lock = mounting.Lock()      # until it is mounted, so that no two pick the same place
+    try:
+        existing = mounting.live_mount(image.name)
+        if existing:
+            image.source.close()
+            if args.mountpoint and os.path.realpath(args.mountpoint) != existing:
+                raise ImageError('%s is already mounted at %s' % (args.image, existing))
+            mountpoint = existing
+        else:
+            if args.mountpoint:
+                mountpoint, created_root = os.path.realpath(args.mountpoint), None
+                if not os.path.isdir(mountpoint):
+                    raise ImageError('mount point is not a directory: %s' % args.mountpoint)
+                if os.listdir(mountpoint):
+                    raise ImageError('mount point is not empty: %s' % args.mountpoint)
+            else:
+                mountpoint, created_root = mounting.pick_mountpoint(
+                    image.key, image.name[len(image.key):])
+            unused = strays + lock.descriptors()
+            if args.foreground:
+                def mounted(error):
+                    lock.release()
+                    if error:
+                        print('cuemount: ' + error, file=sys.stderr, flush=True)
+                    else:
+                        print(mountpoint, flush=True)
+                        if args.open:
+                            open_folder(mountpoint)
 
-    existing = mounting.live_mount(image.key)
-    if existing:
-        image.source.close()
-        print(existing)
-        if args.open:
-            open_folder(existing)
-        return 0
+                return mounting.run_mount(image, image.name, mountpoint, created_root,
+                                          mounted, unused)
+            mounting.run_mount_detached(image, image.name, mountpoint, created_root, unused)
+    finally:
+        lock.release()
 
-    if args.mountpoint:
-        mountpoint, created_root = os.path.realpath(args.mountpoint), None
-        if not os.path.isdir(mountpoint):
-            raise ImageError('mount point is not a directory: %s' % args.mountpoint)
-    else:
-        mountpoint, created_root = mounting.pick_mountpoint(image.key)
-
-    if args.foreground:
-        return mounting.run_mount(image, mountpoint, created_root)
-
-    mounting.run_mount_detached(image, mountpoint, created_root)
     print(mountpoint)
     if args.open:
         open_folder(mountpoint)
@@ -50,9 +66,16 @@ def cmd_mount(args):
 def cmd_unmount(args):
     mounts = mounting.mounted_images()
     target = os.path.realpath(args.target)
-    mountpoint = mounts.get(image_key(args.target))
+    key = image_key(args.target)
+    mountpoint = mounts.get(key)
     if mountpoint is None and target in mounts.values():
         mountpoint = target
+    if mountpoint is None:                  # only another track of it is mounted?
+        others = track_mounts(key, mounts)
+        if len(others) > 1:
+            raise ImageError('several tracks of %s are mounted; name the mount point: %s'
+                             % (args.target, ', '.join(others)))
+        mountpoint = others[0] if others else None
     if mountpoint is None:
         raise ImageError('%s is not mounted by cuemount' % args.target)
     mounting.unmount(mountpoint, args.lazy)
@@ -67,6 +90,7 @@ def cmd_list(args):
 
 def cmd_info(args):
     image = open_image(args.image, args.track)
+    image.source.close()        # everything shown below was read on opening
     track, volume = image.track, image.volume
     print('image:       %s' % image.key)
     if track.file != image.key:
@@ -79,29 +103,32 @@ def cmd_info(args):
     print('size:        %d blocks (%.1f MiB)'
           % (volume.block_count, volume.block_count * BLOCK / 2 ** 20))
     print('names from:  %s' % volume.naming)
-    print('mounted at:  %s' % (mounting.mounted_images().get(image.key) or '(not mounted)'))
-    image.source.close()
+    print('mounted at:  %s' % (mounting.mounted_images().get(image.name) or '(not mounted)'))
     return 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog='cuemount',
-        description='Mount CUE/BIN (raw CD-ROM) images read-only without converting them.')
-    sub = parser.add_subparsers(dest='command', metavar='COMMAND', required=True)
+        description='Mount disc images (CUE/BIN, CloneCD, Alcohol 120%, GD-ROM, cdrdao, Nero '
+                    'and bare raw images) read-only, without converting them.')
+    sub = parser.add_subparsers(dest='command', metavar='COMMAND')
+    sub.required = True         # as an argument, add_subparsers() only takes it from 3.7
 
     p = sub.add_parser('mount', help='mount an image')
-    p.add_argument('image', help='.cue sheet, or a .bin/.img/.iso image')
+    p.add_argument('image', help='the index of an image (.cue, .ccd, .mds, .gdi, .toc), one of '
+                                 'its data files, or a .nrg/.bin/.img/.iso image')
     p.add_argument('mountpoint', nargs='?',
                    help='existing empty directory (default: ~/Discs/<image name>)')
-    p.add_argument('-t', '--track', type=int, help='data track to mount (default: the first)')
+    p.add_argument('-t', '--track', type=int,
+                   help="data track to mount (default: the first, or a GD-ROM's game area)")
     p.add_argument('-f', '--foreground', action='store_true',
                    help='stay attached to the terminal until unmounted')
     p.add_argument('--open', action='store_true', help='open the file manager on the result')
     p.set_defaults(func=cmd_mount)
 
     p = sub.add_parser('unmount', aliases=['umount'], help='unmount an image')
-    p.add_argument('target', help='the image or its mount point')
+    p.add_argument('target', help='the image, one of its files, or its mount point')
     p.add_argument('-z', '--lazy', action='store_true',
                    help='detach now even if files are still open')
     p.set_defaults(func=cmd_unmount)

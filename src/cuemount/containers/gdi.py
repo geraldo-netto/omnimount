@@ -16,7 +16,7 @@ import os
 import re
 
 from ..api import ImageError
-from .indexed import IndexFormat, find_data_file, read_text
+from .indexed import IndexFormat, find_data_file, peek_text, read_text
 from .sectors import SectorContainer, SectorTrack, SpanSource, default_data_offset
 
 HIGH_DENSITY = 45000
@@ -54,10 +54,9 @@ class GdiFormat(IndexFormat):
     def is_index(self, path):
         if not path.lower().endswith(self.index_suffix):
             return False
-        try:
-            with open(path, 'rb') as f:
-                return f.read(64).split(b'\n', 1)[0].strip().isdigit()
-        except OSError:
+        try:                                    # the first line is the number of tracks
+            return int(peek_text(path, 64).split('\n', 1)[0]) > 0
+        except ValueError:
             return False
 
     def indexes_near(self, path):
@@ -79,7 +78,7 @@ class GdiFormat(IndexFormat):
             is_data = bool(control & 4)
             tracks.append(SectorTrack(
                 number=number, kind='MODE1/%d' % sector_size if is_data else 'AUDIO',
-                is_data=is_data, file=find_data_file(path, m.group(5) or m.group(6)),
+                is_data=is_data, file=find_data_file(path, m.group(5) or m.group(6) or ''),
                 address=address, sector_size=sector_size,
                 data_offset=default_data_offset(sector_size) if is_data else None,
                 offset=int(m.group(7)), blocks=None))

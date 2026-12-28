@@ -1,7 +1,9 @@
 """Mount points and the processes behind them: everything that touches the
 host system's mount machinery (fusermount, /proc/self/mountinfo)."""
 
+import array
 import errno
+import fcntl
 import os
 import re
 import shutil
@@ -12,11 +14,13 @@ import sys
 import tempfile
 import time
 import traceback
+from collections import OrderedDict
 
 from .api import ImageError
 from .fuse import FuseServer
 
 FSTYPE = 'cuemount'       # shows up as "fuse.cuemount" in /proc/mounts
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
 def fusermount():
@@ -30,43 +34,126 @@ def _unescape(field):
     return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), field)
 
 
-def mounted_images():
-    """Return {image key: mount point} for every cuemount filesystem."""
-    found = {}
+def _mounts():
+    """Yield (mount point, filesystem type, source, options) of every mount."""
     try:
         with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as f:
             for line in f:
-                left, _, right = line.partition(' - ')
+                left, _, right = line.rstrip('\n').partition(' - ')
                 fields, tail = left.split(' '), right.split(' ')
-                if len(fields) > 4 and len(tail) > 1 and tail[0] == 'fuse.' + FSTYPE:
-                    found[_unescape(tail[1])] = _unescape(fields[4])
+                if len(fields) > 4 and len(tail) > 1:
+                    yield (_unescape(fields[4]), tail[0], _unescape(tail[1]),
+                           tail[2].split(',') if len(tail) > 2 else [])
     except OSError:
         pass
+
+
+def mounted_images():
+    """Return {name of the mounted image: mount point} for every cuemount
+    filesystem this user has mounted, oldest first."""
+    found = OrderedDict()
+    mine = 'user_id=%d' % os.getuid()
+    for mountpoint, fstype, source, options in _mounts():
+        # Someone else's cannot be looked into or unmounted from here.
+        theirs = any(o.startswith('user_id=') for o in options) and mine not in options
+        if fstype == 'fuse.' + FSTYPE and not theirs:
+            found[source] = mountpoint
     return found
 
 
-def live_mount(key):
+def is_dead(mountpoint):
+    """Whether what is mounted there is a FUSE filesystem whose server has gone."""
+    try:
+        os.stat(mountpoint)
+    except OSError as e:
+        return e.errno == errno.ENOTCONN
+    return False
+
+
+def live_mount(name):
     """Where the image is mounted, or None.  A mount whose server has died is
     detached on the way, so that the image can be mounted afresh."""
-    mountpoint = mounted_images().get(key)
-    if mountpoint:
-        try:
-            os.stat(mountpoint)
-        except OSError:
-            lazy_unmount(mountpoint)
-            return None
+    mountpoint = mounted_images().get(name)
+    if mountpoint and is_dead(mountpoint):
+        lazy_unmount(mountpoint)
+        return None
     return mountpoint
 
 
+class Lock:
+    """Held while a mount point is chosen and mounted on, or tidied away, so
+    that two cuemount processes neither pick the same one nor remove what the
+    other has just picked.  Let go by release(), or when the process ends;
+    processes forked meanwhile do not hold it."""
+
+    def __init__(self):
+        self.fd = None
+        folder = os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid()
+        if not os.path.isdir(folder):
+            folder = tempfile.gettempdir()
+        path = os.path.join(folder, 'cuemount-%d.lock' % os.getuid())
+        try:
+            self.fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
+                              0o600)
+            fcntl.lockf(self.fd, fcntl.LOCK_EX)
+        except OSError:
+            self.release()          # better to mount without the lock than not at all
+
+    def descriptors(self):
+        return () if self.fd is None else (self.fd,)
+
+    def release(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def inherited_descriptors():
+    """The descriptors open right now, apart from the standard three.  Asked
+    as the program starts, that is what its caller happened to leave open;
+    a process that stays in the background must not hold on to those."""
+    found = []
+    try:
+        for name in os.listdir('/proc/self/fd'):
+            fd = int(name)
+            if fd > 2:
+                try:
+                    os.fstat(fd)        # the one used for this listing is gone again
+                    found.append(fd)
+                except OSError:
+                    pass
+    except (OSError, ValueError):
+        pass
+    return tuple(found)
+
+
+def _close(descriptors):
+    for fd in descriptors:
+        if fd > 2:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def mount_root():
-    return os.environ.get('CUEMOUNT_ROOT') or os.path.join(os.path.expanduser('~'), 'Discs')
+    root = os.environ.get('CUEMOUNT_ROOT') or os.path.join('~', 'Discs')
+    return os.path.abspath(os.path.expanduser(root))
 
 
-def pick_mountpoint(key):
-    """Create ~/Discs/<image name>; returns (path, the root directory)."""
+def pick_mountpoint(key, suffix=''):
+    """Create ~/Discs/<image name><suffix>; returns (path, the root directory).
+    Call with the Lock held."""
     root = mount_root()
     os.makedirs(root, exist_ok=True)
-    base = os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc'
+    base = (os.path.splitext(os.path.basename(key))[0].lstrip('.') or 'disc') + suffix
+    taken = set(mountpoint for mountpoint, _, _, _ in _mounts())
     for n in range(1, 100):
         path = os.path.join(root, base if n == 1 else '%s (%d)' % (base, n))
         try:
@@ -74,17 +161,31 @@ def pick_mountpoint(key):
             return path, root
         except FileExistsError:
             try:                              # reuse an empty leftover directory
-                if not os.path.ismount(path) and not os.listdir(path):
+                if path not in taken and not os.listdir(path):
                     return path, root
             except OSError:
                 pass
     raise ImageError('no free mount point under %s' % root)
 
 
-def fuse_mount(mountpoint, key):
-    """Have fusermount mount `mountpoint` and return the /dev/fuse descriptor."""
+def _receive_descriptor(sock):
+    """The file descriptor sent over a Unix socket, or None when none came."""
+    fds = array.array('i')
+    try:
+        _, ancillary, _, _ = sock.recvmsg(1, socket.CMSG_SPACE(fds.itemsize))
+    except OSError:
+        return None
+    for level, kind, data in ancillary:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(data[:len(data) - len(data) % fds.itemsize])
+    return fds[0] if fds else None
+
+
+def fuse_mount(mountpoint, name):
+    """Have fusermount mount `mountpoint` and return the /dev/fuse descriptor.
+    `name` is what the mount is listed under: see mounted_images()."""
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    source = key.replace('\\', '\\\\').replace(',', '\\,')
+    source = name.replace('\\', '\\\\').replace(',', '\\,')
     options = 'ro,nosuid,nodev,subtype=%s,fsname=%s' % (FSTYPE, source)
     with ours, tempfile.TemporaryFile() as errors:
         proc = subprocess.Popen(
@@ -93,12 +194,9 @@ def fuse_mount(mountpoint, key):
             pass_fds=[theirs.fileno()], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=errors)
         theirs.close()
-        try:
-            _, fds, _, _ = socket.recv_fds(ours, 1, 1)
-        except OSError:
-            fds = []
+        fd = _receive_descriptor(ours)
         proc.wait()
-        if not fds:
+        if fd is None:
             errors.seek(0)
             reason = errors.read().decode('utf-8', 'replace').strip()
             reason = reason or 'fusermount failed to mount %s' % mountpoint
@@ -106,13 +204,17 @@ def fuse_mount(mountpoint, key):
                 reason += ('\nOn systems that confine fusermount with AppArmor the mount '
                            'point must be under your home directory, /tmp, /mnt or /media.')
             raise ImageError(reason)
-    return fds[0]
+    return fd
 
 
 def lazy_unmount(mountpoint):
-    subprocess.run([fusermount(), '-u', '-z', '--', mountpoint],
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
+    """Detach whatever is mounted there, open files or not; failing is not an error."""
+    try:
+        subprocess.run([fusermount(), '-u', '-z', '--', mountpoint],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+    except (ImageError, OSError):
+        pass
 
 
 def unmount(mountpoint, lazy=False):
@@ -146,12 +248,18 @@ def _syslog(message):
         pass
 
 
-def _serve(volume, key, mountpoint, announce):
-    """Mount and answer requests until unmounted.  Runs in its own process."""
+def _serve(volume, name, mountpoint, status_fd):
+    """Mount and answer requests until unmounted.  Runs in its own process.
+    The outcome of mounting is written to `status_fd`: a NUL when it worked,
+    else the reason why not."""
+    def announce(outcome):
+        os.write(status_fd, outcome)
+        os.close(status_fd)
+
     try:
-        fd = fuse_mount(mountpoint, key)
+        fd = fuse_mount(mountpoint, name)
     except (ImageError, OSError) as e:
-        announce(str(e))
+        announce((str(e) or 'could not mount').encode('utf-8', 'replace'))
         return 1
     server = FuseServer(volume, fd, _syslog)
     stopping = []
@@ -161,70 +269,100 @@ def _serve(volume, key, mountpoint, announce):
             stopping.append(signum)
             lazy_unmount(mountpoint)
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for sig in SIGNALS:
         signal.signal(sig, stop)
     server.serve()
-    announce(None)
+    announce(b'\0')
     server.done.wait()
     return 0
 
 
-def run_mount(image, mountpoint, created_root, status_fd=None):
-    """Serve `image` at `mountpoint` from a child process; tidy up when it ends.
+def _outcome(status_fd):
+    """What a server reported about mounting: None when it worked, else why not."""
+    with os.fdopen(status_fd, 'rb') as pipe:
+        status = pipe.read()
+    if status == b'\0':
+        return None
+    return status.decode('utf-8', 'replace') or 'the mount helper died'
 
-    The caller becomes a guardian that only waits: however the server ends,
-    even killed outright, the mount point is detached and removed instead of
-    being left behind as a dead "Transport endpoint is not connected" folder.
-    The outcome of mounting is written to `status_fd` (empty on success), or
-    printed when there is none.  Returns the server's exit status.
+
+def _start(image, name, mountpoint, status_fd, unused):
+    """Fork the process that serves `image` at `mountpoint`; returns its pid.
+
+    The caller becomes its guardian, who must go on to _guard() it: from now
+    on the signals that would end the guardian are passed on to the server.
+    The server reports to `status_fd` as _serve() describes, and closes the
+    descriptors in `unused`.
     """
-    def announce(error):
-        if status_fd is not None:
-            os.write(status_fd, (error or '').encode('utf-8', 'replace') or b'\0')
-            os.close(status_fd)
-        elif error:
-            print('cuemount: ' + error, file=sys.stderr, flush=True)
-        else:
-            print(mountpoint, flush=True)
-
     sys.stdout.flush()
     sys.stderr.flush()
     child = os.fork()
     if child == 0:
         code = 1
         try:
-            code = _serve(image.volume, image.key, mountpoint, announce)
+            _close(unused)
+            code = _serve(image.volume, name, mountpoint, status_fd)
         except BaseException:
             _syslog(traceback.format_exc())
         finally:
             os._exit(code)
 
-    if status_fd is not None:
-        os.close(status_fd)
+    os.close(status_fd)
     image.source.close()
-    waiting = [True]
 
     def forward(signum, frame):
-        if waiting:
-            try:
-                os.kill(child, signal.SIGTERM)
-            except OSError:
-                pass
+        try:
+            os.kill(child, signal.SIGTERM)
+        except OSError:
+            pass
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for sig in SIGNALS:
         signal.signal(sig, forward)
+    return child
+
+
+def _guard(child, mountpoint, created_root):
+    """Wait for the server to end and tidy up after it; returns its exit status.
+
+    However the server ends, even killed outright, its mount is detached and
+    the mount point removed instead of being left behind as a dead "Transport
+    endpoint is not connected" folder.  Only a dead mount is detached: by the
+    time a server ends that was unmounted while files were open, another
+    image may be mounted in the same place.
+    """
     _, status = os.waitpid(child, 0)
-    waiting.clear()
+    for sig in SIGNALS:                     # the pid may soon be someone else's
+        signal.signal(sig, signal.SIG_IGN)
+    with Lock():
+        if is_dead(mountpoint):
+            lazy_unmount(mountpoint)
+        if created_root and not any(mountpoint == m for m, _, _, _ in _mounts()):
+            _rmdir_quietly(mountpoint, tries=30)
+            _rmdir_quietly(created_root)
+    return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
 
-    if mountpoint in mounted_images().values():
-        lazy_unmount(mountpoint)
-    if created_root:
-        _rmdir_quietly(mountpoint, tries=30)
-        _rmdir_quietly(created_root)
-    return os.waitstatus_to_exitcode(status) if os.WIFEXITED(status) else 1
+
+def run_mount(image, name, mountpoint, created_root, mounted, unused=()):
+    """Serve `image` at `mountpoint` until it is unmounted; returns the exit
+    status of the server, which is a child process that this one guards.
+
+    `name` is what the mount is listed under.  `created_root` is the directory
+    that pick_mountpoint() made the mount point in, to be removed with it, or
+    None to leave a mount point of the user's own alone.  `mounted` is called
+    when the outcome is known: with None once the image is mounted, with the
+    reason when it could not be.  `unused` are descriptors of this process
+    that the server has no use for.
+    """
+    rd, wr = os.pipe()
+    child = _start(image, name, mountpoint, wr, tuple(unused) + (rd,))
+    try:
+        mounted(_outcome(rd))
+    finally:
+        code = _guard(child, mountpoint, created_root)
+    return code
 
 
-def run_mount_detached(image, mountpoint, created_root):
+def run_mount_detached(image, name, mountpoint, created_root, unused=()):
     """Like run_mount, but in the background.  Returns once the image is
     mounted; raises ImageError if it could not be."""
     rd, wr = os.pipe()
@@ -233,20 +371,20 @@ def run_mount_detached(image, mountpoint, created_root):
     if os.fork() == 0:
         code = 1
         try:
-            os.close(rd)
             os.setsid()
             os.chdir('/')
             null = os.open(os.devnull, os.O_RDWR)
             for std in (0, 1, 2):
                 os.dup2(null, std)
-            code = run_mount(image, mountpoint, created_root, wr)
+            _close(tuple(unused) + (rd, null))
+            child = _start(image, name, mountpoint, wr, ())
+            code = _guard(child, mountpoint, created_root)
         except BaseException:
             _syslog(traceback.format_exc())
         finally:
             os._exit(code)
 
     os.close(wr)
-    with os.fdopen(rd, 'rb') as pipe:
-        status = pipe.read()
-    if status != b'\0':
-        raise ImageError(status.decode('utf-8', 'replace') or 'the mount helper died')
+    error = _outcome(rd)
+    if error:
+        raise ImageError(error)

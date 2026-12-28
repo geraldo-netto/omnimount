@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections import OrderedDict
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file, frames, read_text
@@ -46,7 +47,7 @@ class CueSheetFormat(IndexFormat):
         for line in read_text(path).splitlines():
             m = re.match(r'\s*FILE\s+(?:"([^"]*)"|(\S+))', line, re.I)
             if m:
-                cur_file = find_data_file(path, m.group(1) or m.group(2))
+                cur_file = find_data_file(path, m.group(1) or m.group(2) or '')
                 continue
             m = re.match(r'\s*TRACK\s+(\d+)\s+(\S+)', line, re.I)
             if m:
@@ -68,7 +69,7 @@ class CueSheetFormat(IndexFormat):
         # A cue gives positions in frames; turn them into byte offsets, allowing
         # for tracks with different sector sizes sharing one file.
         disc_address = 0
-        by_file = {}
+        by_file = OrderedDict()         # in the order the files come on the disc
         for e in entries:
             by_file.setdefault(e.path, []).append(e)
         for data_file, group in by_file.items():

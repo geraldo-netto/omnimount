@@ -16,11 +16,8 @@ This module holds only definitions: it does no I/O and imports nothing from
 the rest of the package.
 """
 
-from __future__ import annotations
-
 import stat
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from typing import Optional, Sequence
 
 BLOCK = 2048        # size of a logical block: the user data of one CD sector
@@ -35,15 +32,40 @@ class ImageError(Exception):
 # Containers: how an image file stores the tracks of a disc
 # --------------------------------------------------------------------------
 
-@dataclass(frozen=True)
 class Track:
-    """One track of a disc image.  Formats may subclass it to carry more."""
+    """One track of a disc image: a value that is made with every field named,
+    never changes afterwards, and equals any track with the same fields.
+    Formats may subclass it to carry more, by adding to FIELDS."""
 
-    number: int       # as numbered on the disc, starting at 1
-    kind: str         # for people, e.g. "MODE1/2352" or "AUDIO"
-    is_data: bool     # False for audio and anything else without user data blocks
-    file: str         # the file that holds the track's data
-    address: int      # block address of the track's first block on the disc (best guess)
+    FIELDS = (
+        'number',     # int: as numbered on the disc, starting at 1
+        'kind',       # str: for people, e.g. "MODE1/2352" or "AUDIO"
+        'is_data',    # bool: False for audio and anything else without user data blocks
+        'file',       # str: the file that holds the track's data
+        'address',    # int: block address of the track's first block on the disc (best guess)
+    )
+
+    def __init__(self, **fields):
+        if sorted(fields) != sorted(self.FIELDS):
+            raise TypeError('%s needs exactly the fields %s'
+                            % (type(self).__name__, ', '.join(self.FIELDS)))
+        self.__dict__.update(fields)
+
+    def __setattr__(self, name, value):
+        raise AttributeError('a track cannot be changed')
+
+    def _values(self):
+        return tuple(getattr(self, name) for name in self.FIELDS)
+
+    def __eq__(self, other):
+        return type(other) is type(self) and other._values() == self._values()
+
+    def __hash__(self):
+        return hash(self._values())
+
+    def __repr__(self):
+        return '%s(%s)' % (type(self).__name__, ', '.join(
+            '%s=%r' % (name, getattr(self, name)) for name in self.FIELDS))
 
 
 class BlockSource(ABC):
@@ -74,8 +96,9 @@ class BlockSource(ABC):
 class Container(ABC):
     """An opened disc image."""
 
-    path: str                   # canonical path identifying the image
-    tracks: Sequence[Track]     # in disc order
+    # Attributes every container has:
+    #   path     str: canonical path identifying the image
+    #   tracks   sequence of Track, in disc order
 
     @abstractmethod
     def open_track(self, track: Track) -> BlockSource:
@@ -90,10 +113,11 @@ class Container(ABC):
 class ContainerFormat(ABC):
     """A kind of disc image, such as "cue sheet with .bin files"."""
 
-    name: str
-    suffixes: Sequence[str]     # lower-case endings of the file names such an image is
-                                # made of, index and data files alike; used to rule
-                                # other files out without looking at them
+    # Attributes every format has:
+    #   name       str: what the format is called, for people
+    #   suffixes   sequence of str: lower-case endings of the file names such an
+    #              image is made of, index and data files alike; used to rule
+    #              other files out without looking at them
 
     @abstractmethod
     def claim(self, path: str) -> Optional[str]:
@@ -127,7 +151,7 @@ class Node:
         self.nlink = 1
         self.size = 0                         # in bytes
         self.mtime = 0                        # seconds since the Unix epoch
-        self.target: Optional[bytes] = None   # where a symbolic link points
+        self.target = None                    # bytes: where a symbolic link points
 
     @property
     def is_dir(self) -> bool:
@@ -137,11 +161,12 @@ class Node:
 class Volume(ABC):
     """A read-only filesystem.  Every method must be safe to call from several threads."""
 
-    filesystem: str     # what kind of filesystem this is, for people: "ISO 9660"
-    label: str          # volume name, may be empty
-    system_id: str      # what the disc says it was made for, may be empty
-    block_count: int    # size of the filesystem in 2048-byte blocks
-    naming: str         # where file names come from, for people: "Joliet"
+    # Attributes every volume has:
+    #   filesystem    str: what kind of filesystem this is, for people: "ISO 9660"
+    #   label         str: volume name, may be empty
+    #   system_id     str: what the disc says it was made for, may be empty
+    #   block_count   int: size of the filesystem in 2048-byte blocks
+    #   naming        str: where file names come from, for people: "Joliet"
 
     @abstractmethod
     def node(self, ino: int) -> Optional[Node]:
@@ -168,7 +193,8 @@ class Volume(ABC):
 class FilesystemFormat(ABC):
     """A kind of filesystem, such as ISO 9660."""
 
-    name: str
+    # Attribute every format has:
+    #   name   str: what the filesystem is called, for people
 
     @abstractmethod
     def open(self, source: BlockSource, track: Track) -> Optional[Volume]:

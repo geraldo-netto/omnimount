@@ -14,6 +14,9 @@ import threading
 from ..api import BLOCK, ROOT_INO, FilesystemFormat, ImageError, Node, Volume
 
 MAX_DIR_BYTES = 64 << 20      # refuse absurd directories in broken images
+SEARCH_BLOCKS = 4096          # how far past the volume descriptors a root directory is sought
+FILE_TYPES = (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK, stat.S_IFCHR, stat.S_IFBLK,
+              stat.S_IFIFO, stat.S_IFSOCK)
 
 
 def _u32(buf, at):
@@ -60,7 +63,8 @@ class IsoVolume(Volume):
     """An ISO 9660 volume whose block number `base` is block 0 of the source.
 
     `base` is 0 for an ordinary disc.  A filesystem written for a later
-    session numbers its blocks from the start of the disc, not of its track.
+    session numbers its blocks from the start of the disc, not of its track;
+    find_base() works out which it is.
     """
 
     filesystem = 'ISO 9660'
@@ -94,6 +98,10 @@ class IsoVolume(Volume):
         if primary is None:
             raise ImageError('no %s primary volume descriptor' % self.filesystem)
 
+        block_size = struct.unpack_from('<H', primary, sig + 127)[0]
+        if block_size in (512, 1024):
+            raise ImageError('%s volumes with %d-byte blocks are not supported'
+                             % (self.filesystem, block_size))
         self.label = bytes(primary[sig + 39:sig + 71]).decode('latin-1').strip(' \0')
         self.system_id = bytes(primary[sig + 7:sig + 39]).decode('latin-1').strip(' \0')
         self.block_count = _u32(primary, sig + 79)
@@ -275,7 +283,7 @@ class IsoVolume(Volume):
                 break
             up = self._nodes[up.parent]
 
-        children = {}
+        children, listing = {}, []
         pending = None           # file whose extents continue in the next record
         for lba, length in node.extents:
             data = self._blocks(lba, min(length, MAX_DIR_BYTES))
@@ -330,6 +338,8 @@ class IsoVolume(Volume):
                     name += b'~%d' % n
 
                 mode = info.get('mode')
+                if mode is not None and stat.S_IFMT(mode) not in FILE_TYPES:
+                    mode = None                  # nonsense: go by the directory record
                 if mode is None or (is_dir and not stat.S_ISDIR(mode)):
                     mode = stat.S_IFDIR | 0o555 if is_dir else stat.S_IFREG | 0o444
                 elif stat.S_ISDIR(mode):
@@ -355,6 +365,7 @@ class IsoVolume(Volume):
                         pending = child
                 self._nodes[child.ino] = child
                 children[name] = child
+                listing.append(child)
 
         if self.rock_ridge and node.ino == ROOT_INO:
             # mkisofs parks over-deep directories in /rr_moved; they are shown
@@ -365,27 +376,59 @@ class IsoVolume(Volume):
                     self._parse(lot)
                     if not lot.children:
                         del children[name]
+                        listing.remove(lot)
 
-        node.listing = tuple(children.values())
+        node.listing = tuple(listing)
         node.children = children
 
-
     @classmethod
-    def found_on(cls, source, base):
-        """True when a volume descriptor and a sane root directory are readable."""
+    def find_base(cls, source, guesses):
+        """The block number that block 0 of `source` has in the volume stored
+        on it, or None when there is no volume.
+
+        A volume gives every position as a block number counted from the
+        start of the disc, and an image does not always say where on the disc
+        a track begins: the gap between two sessions is usually left out.  The
+        root directory settles it, because its first record repeats the block
+        number the volume descriptor gives for it.  It is looked for where
+        each of `guesses` would put it and then in the blocks that follow the
+        volume descriptors.
+        """
         sig, root_at = cls.SIGNATURE_AT, cls.ROOT_RECORD_AT
         try:
             pvd = source.read(16 * BLOCK, BLOCK)
-            if len(pvd) < BLOCK or pvd[sig:sig + 5] != cls.SIGNATURE:
-                return False
-            lba, length = _u32(pvd, root_at + 2), _u32(pvd, root_at + 10)
-            if lba < base:
-                return False
-            dot = source.read((lba - base) * BLOCK, 34)
-            return len(dot) == 34 and dot[0] >= 34 and dot[32] == 1 and dot[33] == 0 \
-                and length > 0
+            if len(pvd) < BLOCK or pvd[sig:sig + 5] != cls.SIGNATURE or \
+                    not _u32(pvd, root_at + 10):
+                return None
+            extent = _u32(pvd, root_at + 2)
+            first = extent + pvd[root_at + 1]       # the root directory's first block
+
+            def is_root(record, exactly=True):
+                return len(record) >= 34 and record[0] >= 34 and record[32] == 1 and \
+                    record[33] == 0 and (not exactly or _u32(record, 2) == extent)
+
+            def guessed(exactly):
+                for base in guesses:
+                    if 0 <= base <= first and \
+                            is_root(source.read((first - base) * BLOCK, 34), exactly):
+                        return base
+                return None
+
+            base = guessed(True)
+            if base is not None:
+                return base
+            for start in range(17, 17 + SEARCH_BLOCKS, 256):
+                data = source.read(start * BLOCK, 256 * BLOCK)
+                for at in range(0, len(data) - 33, BLOCK):
+                    block = start + at // BLOCK
+                    if block <= first and is_root(data[at:at + 34]):
+                        return first - block
+                if len(data) < 256 * BLOCK:
+                    break
+            # Nothing names itself: settle for anything shaped like a root directory.
+            return guessed(False)
         except OSError:
-            return False
+            return None
 
 
 class Iso9660(FilesystemFormat):
@@ -393,9 +436,6 @@ class Iso9660(FilesystemFormat):
     volume_class = IsoVolume
 
     def open(self, source, track):
-        # Block numbers normally count from the start of the track; a volume
-        # written for a later session counts from the start of the disc.
-        for base in dict.fromkeys((0, track.address)):
-            if self.volume_class.found_on(source, base):
-                return self.volume_class(source, base)
-        return None
+        guesses = [0] + ([track.address] if track.address else [])
+        base = self.volume_class.find_base(source, guesses)
+        return None if base is None else self.volume_class(source, base)

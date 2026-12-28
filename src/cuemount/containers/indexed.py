@@ -14,17 +14,38 @@ from .sectors import SectorContainer
 DATA_SUFFIXES = ('.bin', '.img', '.iso', '.raw')
 
 
-def read_text(path, limit=1 << 20):
-    """The contents of a text index, whatever its encoding."""
-    try:
-        with open(path, 'rb') as f:
-            raw = f.read(limit)
-    except OSError as e:
-        raise ImageError('cannot open %s: %s' % (path, e.strerror))
+def decode_text(raw):
+    """Text whose encoding nobody states: UTF-16 when it says or looks so,
+    else UTF-8, else Latin-1 (which accepts anything)."""
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return raw.decode('utf-16', 'replace')
+    head = raw[:256]
+    if len(head) >= 8:      # UTF-16 without a mark: every other byte of ASCII is NUL
+        for encoding, zeros in (('utf-16-le', head[1::2]), ('utf-16-be', head[0::2])):
+            if zeros.count(0) > len(zeros) // 2:
+                return raw.decode(encoding, 'replace')
     try:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError:
         return raw.decode('latin-1')
+
+
+def read_text(path, limit=1 << 20):
+    """The contents of a text index, whatever its encoding."""
+    try:
+        with open(path, 'rb') as f:
+            return decode_text(f.read(limit))
+    except OSError as e:
+        raise ImageError('cannot open %s: %s' % (path, e.strerror))
+
+
+def peek_text(path, limit):
+    """The start of a file as text, for telling whether it is an index; empty
+    when it cannot be read."""
+    try:
+        return read_text(path, limit)
+    except ImageError:
+        return ''
 
 
 def frames(minutes, seconds, frame):
@@ -32,33 +53,50 @@ def frames(minutes, seconds, frame):
     return (int(minutes) * 60 + int(seconds)) * 75 + int(frame)
 
 
+def _descend(folder, steps):
+    """The existing path that `steps` lead to from `folder`, each taken
+    whatever its case, or None."""
+    for step in steps:
+        path = os.path.join(folder, step)
+        if not os.path.exists(path):
+            try:
+                same = [entry for entry in os.listdir(folder) if entry.lower() == step.lower()]
+            except OSError:
+                return None
+            if not same:
+                return None
+            path = os.path.join(folder, same[0])
+        folder = path
+    return os.path.normpath(folder)
+
+
 def find_data_file(index_path, name):
     """Where the data file an index calls `name` is, existing or not.
 
     Indexes are often written on case-insensitive systems or carry the path the
-    image had when it was made, so look beside the index, ignoring case, first.
+    image had when it was made.  So a name is tried as it is written (when it
+    is relative, from the index's folder), then beside the index, each time
+    ignoring case; a full path is only believed when nothing is beside the index.
     """
-    name = name.replace('\\', '/')
-    beside = os.path.join(os.path.dirname(index_path), os.path.basename(name))
-    for candidate in (beside, name if os.path.isabs(name) else None):
-        if not candidate:
-            continue
-        if os.path.exists(candidate):
-            return candidate
-        folder, base = os.path.split(candidate)
-        try:
-            for entry in os.listdir(folder or '.'):
-                if entry.lower() == base.lower():
-                    return os.path.join(folder, entry)
-        except OSError:
-            pass
-    return beside
+    steps = [step for step in name.replace('\\', '/').split('/') if step not in ('', '.')]
+    if not steps or '\0' in name:
+        raise ImageError('%s does not name its data file' % os.path.basename(index_path))
+    folder = os.path.dirname(index_path)
+    if os.path.isabs(name):
+        tries = [(folder, steps[-1:]), (os.sep, steps)]
+    else:
+        tries = [(folder, steps), (folder, steps[-1:])]
+    for start, path in tries:
+        found = _descend(start, path)
+        if found:
+            return found
+    return os.path.join(folder, steps[-1])
 
 
 class IndexFormat(ContainerFormat):
     """A format whose images are an index file plus the data files it names."""
 
-    index_suffix: str               # lower case, with the dot: '.cue'
+    index_suffix = None             # str, lower case, with the dot: '.cue'
     data_suffixes = DATA_SUFFIXES   # what the data files are usually called
 
     @property
@@ -77,10 +115,19 @@ class IndexFormat(ContainerFormat):
 
     def indexes_near(self, path):
         """The index files that might name the data file at `path`: by default
-        those sharing its name."""
-        stem = os.path.splitext(path)[0]
+        those in its folder that its own name starts with, whatever the case,
+        as "Game.cue" for "game (track 2).bin".  The closest name comes first."""
+        folder, base = os.path.split(path)
+        stem = os.path.splitext(base)[0].lower()
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return []
         suffix = self.index_suffix
-        return [stem + s for s in (suffix, suffix.upper(), suffix.capitalize())]
+        near = [name for name in names if name.lower().endswith(suffix)
+                and stem.startswith(name.lower()[:-len(suffix)])]
+        near.sort(key=lambda name: (-len(name), name))
+        return [os.path.join(folder, name) for name in near]
 
     def claim(self, path):
         if self.is_index(path):
@@ -95,7 +142,7 @@ class IndexFormat(ContainerFormat):
         try:
             return any(os.path.samefile(t.file, path) for t in self.parse(index)
                        if os.path.exists(t.file))
-        except (ImageError, OSError):
+        except Exception:       # a broken index names nothing, and claim() must not raise
             return False
 
     def open(self, path):

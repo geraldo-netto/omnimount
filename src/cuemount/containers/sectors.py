@@ -6,22 +6,21 @@ they differ only in how they find out the sector size and where a track starts.
 
 import errno
 import os
-from dataclasses import dataclass
-from typing import Optional
 
 from ..api import BLOCK, BlockSource, Container, ImageError, Track
 
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'   # start of every raw data sector
 
 
-@dataclass(frozen=True)
 class SectorTrack(Track):
     """A track stored as fixed-size sectors in a file."""
 
-    sector_size: int              # bytes per sector in the file, subchannel data included
-    data_offset: Optional[int]    # where the user data starts in a sector; None: there is none
-    offset: int                   # byte offset of the track's first sector in the file
-    blocks: Optional[int]         # length in sectors; None: up to the end of the file
+    FIELDS = Track.FIELDS + (
+        'sector_size',    # int: bytes per sector in the file, subchannel data included
+        'data_offset',    # int: where the user data starts in a sector; None: there is none
+        'offset',         # int: byte offset of the track's first sector in the file
+        'blocks',         # int: length in sectors; None: up to the end of the file
+    )
 
 
 def default_data_offset(sector_size, mode2=False):
@@ -44,7 +43,7 @@ def header_data_offset(fd, offset=0):
     16 for mode 1, 24 for mode 2 (XA), None when there is no sector header.
     """
     head = os.pread(fd, 16, offset)
-    if head[:12] == SYNC and head[15] in (1, 2):
+    if len(head) == 16 and head[:12] == SYNC and head[15] in (1, 2):
         return 24 if head[15] == 2 else 16
     return None
 
@@ -57,7 +56,7 @@ def detect_layout(fd, offset=0):
     sector 16 wherever each sector size would put it.
     """
     head = os.pread(fd, 16, offset)
-    if head[:12] == SYNC:
+    if len(head) == 16 and head[:12] == SYNC:
         return 2352, (24 if head[15] == 2 else 16)
     for sector_size, data_offset in ((2048, 0), (2336, 8), (2352, 16), (2352, 24)):
         start = os.pread(fd, 14, offset + 16 * sector_size + data_offset)

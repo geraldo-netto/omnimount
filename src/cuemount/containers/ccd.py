@@ -5,7 +5,7 @@ import os
 import re
 
 from ..api import ImageError
-from .indexed import IndexFormat, find_data_file, read_text
+from .indexed import IndexFormat, find_data_file, peek_text, read_text
 from .sectors import SectorTrack
 
 LEAD_OUT = 0xA2
@@ -19,11 +19,7 @@ class CloneCdFormat(IndexFormat):
     def is_index(self, path):
         if not path.lower().endswith(self.index_suffix):
             return False
-        try:
-            with open(path, 'rb') as f:
-                return b'[clonecd]' in f.read(4096).lower()
-        except OSError:
-            return False
+        return '[clonecd]' in peek_text(path, 4096).lower()
 
     def parse(self, path):
         # The index is an INI file: [Entry N] sections hold the table of

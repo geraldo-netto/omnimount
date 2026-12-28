@@ -1,23 +1,37 @@
 """Opening an image: picks the container format, the track and the filesystem."""
 
 import os
-from dataclasses import dataclass
 
 from . import containers, filesystems
-from .api import BlockSource, ImageError, Track, Volume
+from .api import ImageError
 
 
-@dataclass
 class OpenedImage:
-    key: str                # canonical path identifying the image
-    track: Track
-    source: BlockSource
-    volume: Volume
+    def __init__(self, key, name, track, source, volume):
+        self.key = key              # canonical path identifying the image
+        self.name = name            # what a mount of it is listed under: see mount_name()
+        self.track = track          # the Track that was opened
+        self.source = source        # its BlockSource
+        self.volume = volume        # the Volume found on it
 
 
 def image_key(path):
     """The canonical path of the image that the file at `path` belongs to."""
     return containers.identify(path)[1]
+
+
+def mount_name(key, track_number=None):
+    """What a mount of an image is listed under: the image's canonical path,
+    followed by the track when that is not the one mounted by default, so
+    that two tracks of one image can be mounted side by side."""
+    return key if track_number is None else '%s (track %d)' % (key, track_number)
+
+
+def track_mounts(key, mounts):
+    """The mount points in `mounts` (name -> mount point) where tracks of the
+    image other than the default one are mounted."""
+    return [mountpoint for name, mountpoint in mounts.items()
+            if name.startswith(key + ' (track ') and name.endswith(')')]
 
 
 def select_track(container, number=None):
@@ -42,9 +56,10 @@ def open_image(path, track_number=None):
     """Open the image at `path` down to its filesystem.  Raises ImageError."""
     fmt, key = containers.identify(path)
     if not os.path.isfile(key):
-        raise ImageError('no such file: %s' % path)
+        raise ImageError(('not a file: %s' if os.path.exists(key) else 'no such file: %s') % path)
     container = fmt.open(key)
     track = select_track(container, track_number)
+    usual = track_number is None or track == select_track(container)
     source = container.open_track(track)
     try:
         volume = filesystems.open_volume(source, track)
@@ -55,4 +70,5 @@ def open_image(path, track_number=None):
     except BaseException:
         source.close()
         raise
-    return OpenedImage(key, track, source, volume)
+    return OpenedImage(key, mount_name(key, None if usual else track.number),
+                       track, source, volume)
