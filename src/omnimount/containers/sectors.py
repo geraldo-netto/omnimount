@@ -14,6 +14,7 @@ from abc import abstractmethod
 from ..api import BLOCK, BlockSource, ImageError, Track
 
 FARTHEST = (1 << 63) - 1                  # the largest position in a file
+LARGEST_SECTOR = 2352 + 96                # with all its subchannel data
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'   # start of every raw data sector
 
 
@@ -27,6 +28,14 @@ class SectorTrack(Track):
         'blocks',         # int: length in sectors; None: up to the end of the file
         'session',        # int: the session it was written in
     )
+
+    def check(self):
+        """Raise ImageError unless blocks of user data can be read from it."""
+        if self.data_offset is None:
+            raise ImageError('track %d is %s, not a data track' % (self.number, self.kind))
+        if not self.data_offset + BLOCK <= self.sector_size <= LARGEST_SECTOR:
+            raise ImageError('track %d has sectors of %d bytes, as no disc does'
+                             % (self.number, self.sector_size))
 
 
 def user_data_offset(mode, size):

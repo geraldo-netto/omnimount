@@ -952,6 +952,15 @@ class GdRom(ContainerCase):
         self.assertEqual(describe_volume(opened.volume), describe_dir(os.path.join(T, 'game')))
         opened.source.close()
 
+    def test_sectors_of_a_size_no_disc_has(self):
+        for size, wrong in ((0, True), (1, True), (2047, True), (2048, False), (2063, False),
+                            (2448, False), (2449, True), (1 << 32, True), (1 << 70, True)):
+            write(image('odd.gdi'), '1\n1 0 4 %d mode1.bin 0\n' % size)
+            with self.assertRaisesRegex(ImageError, 'track 1 has sectors of %d bytes' % size
+                                        if wrong else 'mounted|no filesystem found'):
+                open_image(image('odd.gdi')).source.close()
+                raise ImageError('mounted')
+
     def test_other_tracks_on_request(self):
         opened = open_image(image('gd/disc.gdi'), 1)
         self.assertEqual(opened.volume.label, 'PLAIN')

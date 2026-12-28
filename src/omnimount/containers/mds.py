@@ -51,8 +51,9 @@ class MdsTrack(SectorTrack):
 class MdsImage(SectorContainer):
 
     def _open_alone(self, track):
-        if not track.more_files or track.data_offset is None:
+        if not track.more_files:
             return super()._open_alone(track)
+        track.check()
         parts, first, offset, left = [], 0, track.offset, track.blocks
         for name in track.files:
             try:

@@ -60,8 +60,7 @@ class SectorContainer(Container):
             return source
 
     def _open_alone(self, track):
-        if track.data_offset is None:
-            raise ImageError('track %d is %s, not a data track' % (track.number, track.kind))
+        track.check()
         fd = open_readonly(track.file)
         data_offset = track.data_offset
         try:
