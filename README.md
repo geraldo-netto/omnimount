@@ -24,13 +24,17 @@ through FUSE instead. The image is never modified and no root access is needed.
 | Bare image, no index | `.bin`, `.img`, `.iso`, `.mdf`, `.raw` |
 
 You can name either the index file or one of its data files; both mean the same
-image.
+image. So do two indexes of the same data file, such as a `.cue` and a `.ccd`
+beside one `.img`.
 
 Inside the image it reads ISO 9660 with the Joliet and Rock Ridge extensions,
 and High Sierra, the older format found on early CD-ROMs.
 
 It does not read audio tracks or discs that carry only a UDF filesystem.
-Nothing can be written to a mounted image.
+Nothing can be written to a mounted image. Files that were compressed when the
+disc was made (zisofs) are shown as they are stored, still compressed. The rare
+files recorded with gaps between their blocks (interleaved) are listed, but
+reading them gives an input/output error.
 
 Of the compressed formats it reads what the current tools write: CHD version 5
 that does not depend on a parent image, and CSO version 1. An older CHD is
@@ -108,6 +112,7 @@ goes on serving them until they are closed; a second Ctrl-C ends it at once.
         -z, --lazy                       detach even if files are still open
     omnimount list                       mounted images and where they are
     omnimount info IMAGE                 describe an image without mounting it
+        -t N, --track N                  describe data track N, not the default
 
 `info` shows what was found in the image:
 
@@ -137,6 +142,7 @@ left in place on unmount.
 By default the first data track is mounted, or for a GD-ROM the game area. Of a
 disc that was written in several sessions it is that of the last session, as
 Linux does with the disc itself: it shows the files of the earlier ones too.
+Should that session hold no filesystem, the one before it is tried.
 `--track N` picks another one. Different tracks of one image can be mounted at
 the same time; each gets its own folder, such as `~/Discs/Game (track 3)`.
 
@@ -147,8 +153,9 @@ the same time; each gets its own folder, such as `~/Discs/Game (track 3)`.
 - **`omnimount list` marks a mount as `not answering`**, or unmounting fails
   because files are still open: detach it with `omnimount unmount -z`.
 - **`fusermount3 not found`**: install the `fuse3` package.
-- **A file in a CHD or CSO image gives an input/output error**: that part of
-  the image is damaged. `chdman verify -i image.chd` checks a CHD as a whole.
+- **A file gives an input/output error**: that part of the image is damaged or
+  missing, or the file is an interleaved one (see [What it reads](#what-it-reads)).
+  `chdman verify -i image.chd` checks a CHD as a whole.
 - **Permission denied on a mount point you chose**: where AppArmor confines
   `fusermount3`, the mount point has to be under your home directory, `/tmp`,
   `/mnt` or `/media`.
@@ -169,12 +176,21 @@ an interface described in `src/omnimount/api.py`:
 A new image format or filesystem is one new module in its folder, added to
 that folder's `FORMATS` list.
 
+Around that chain, `images.py` finds the format, track and filesystem of an
+image, `mounts.py` knows what is mounted, `mountpoints.py` looks after the
+folders, `mounting.py` runs the processes behind a mount, and `cli.py` is the
+command.
+
 Run the tests with:
 
     python3 tests/run.py
 
-This runs them side by side, in seconds. `python3 -m unittest discover -s tests`
-runs the same ones in the usual way, one after the other.
+This runs them side by side, in seconds; add part of a name, such as `Chd`, to
+run only the tests with that in theirs. The tests that mount are kept apart by
+user namespaces, and run one after the other where the system does not allow
+those. `python3 -m unittest discover -s tests` runs all tests in the usual way,
+one by one. With `OMNIMOUNT_BIN=~/.local/bin/omnimount` set, those that mount use
+the installed command instead of the one in this folder.
 
 They build their test images with `genisoimage` (`sudo apt install
 genisoimage`). The tests that really mount are skipped where `fusermount3` or

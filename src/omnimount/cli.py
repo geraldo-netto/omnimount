@@ -180,8 +180,9 @@ def main(argv=None):
     p.set_defaults(func=cmd_list)
 
     p = sub.add_parser('info', help='describe an image')
-    p.add_argument('image')
-    p.add_argument('-t', '--track', type=int)
+    p.add_argument('image', help='the same as for "mount"')
+    p.add_argument('-t', '--track', type=int, help='data track to describe (default: as for '
+                                                   '"mount")')
     p.set_defaults(func=cmd_info)
 
     args = parser.parse_args(argv)
