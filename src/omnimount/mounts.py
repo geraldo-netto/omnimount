@@ -126,23 +126,23 @@ def fuse_mount(mountpoint, name):
     return fd
 
 
-def lazy_unmount(mountpoint):
-    """Detach whatever is mounted there, open files or not; failing is not an error."""
-    try:
-        subprocess.run([fusermount(), '-u', '-z', '--', mountpoint],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL)
-    except (ImageError, OSError):
-        pass
-
-
 def unmount(mountpoint, lazy=False):
     """Unmount, refusing while files are open unless `lazy`.  Raises ImageError."""
     cmd = [fusermount(), '-u'] + (['-z'] if lazy else []) + ['--', mountpoint]
-    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE)
     if result.returncode != 0:
         reason = result.stderr.decode('utf-8', 'replace').strip()
         if 'busy' in reason.lower():
             reason = '%s is in use; close the files and folders opened from it first' \
                 % mountpoint
         raise ImageError(reason or 'could not unmount %s' % mountpoint)
+
+
+def detach(mountpoint):
+    """Unmount whatever is mounted there, open files or not.  Returns whether that worked."""
+    try:
+        unmount(mountpoint, lazy=True)
+        return True
+    except (ImageError, OSError):
+        return False

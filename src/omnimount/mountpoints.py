@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from .api import ImageError
-from .mounts import lazy_unmount, mount_table, mounted_images, probe
+from .mounts import detach, mount_table, mounted_images, probe
 
 MARK = 'user.omnimount'   # extended attribute on the folders made here
 LOCK_WITHIN = 10.0        # seconds to wait for another omnimount to finish
@@ -41,7 +41,7 @@ def sweep():
     for mountpoint in list(mounted_images().values()):
         state = probe(mountpoint)
         if state == 'dead':
-            lazy_unmount(mountpoint)
+            detach(mountpoint)
         elif state == 'stuck':
             stuck.append(mountpoint)
     root = mount_root()
@@ -196,7 +196,7 @@ class MountPoint:
         unmounted while files were open, another image may be mounted in the
         same place."""
         if probe(self.path) == 'dead':
-            lazy_unmount(self.path)
+            detach(self.path)
         if self.folder and not any(self.path == path for path, _, _, _ in mount_table()):
             self.folder.remove(tries=30)
             if self.root:

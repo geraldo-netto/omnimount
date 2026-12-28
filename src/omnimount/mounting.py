@@ -12,7 +12,7 @@ import traceback
 from .api import ImageError
 from .fuse import FuseServer
 from .mountpoints import Lock
-from .mounts import fuse_mount, lazy_unmount
+from .mounts import detach, fuse_mount
 
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
@@ -72,7 +72,7 @@ def _serve(volume, name, mountpoint, status_fd):
     def stop(signum, frame):
         if not stopping:
             stopping.append(signum)
-            lazy_unmount(mountpoint)
+            detach(mountpoint)
 
     for sig in SIGNALS:
         signal.signal(sig, stop)
