@@ -28,6 +28,7 @@ import time
 import unittest
 import zlib
 from array import array
+from collections import OrderedDict
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1428,13 +1429,15 @@ class Chd(ContainerCase):
         self.assertEqual((chosen.kind, chosen.address), ('DVD', 0))
         self.check_source(source, ISO['plain'])
 
-    def count_unpacking(self, held):
-        """The packed hunks `held` unpacks from now on, as a list that grows."""
+    def count_unpacking(self, held, first=lambda: None):
+        """The packed hunks `held` unpacks from now on, as a list that grows;
+        `first` is called ahead of each."""
         seen = []
 
         def counted(unpack):
             def counting(data):
                 seen.append(data)
+                first()
                 return unpack(data)
             return counting
         held._codecs = [unpack and counted(unpack) for unpack in held._codecs]
@@ -1469,6 +1472,80 @@ class Chd(ContainerCase):
         self.assertEqual(held.hunk(1), (b'a' * size, BLOCK))
         self.assertEqual(held.hunk(5), (bytes(size), BLOCK))        # past the end: zeros
         source.close()
+
+    def read_at_once(self, held, numbers, meanwhile=lambda: None):
+        """What a thread for each of `numbers` gets for that hunk, or the
+        error.  `meanwhile` is called when all have looked into the cache."""
+        looked, results = threading.Semaphore(0), [None] * len(numbers)
+
+        class Watched:
+            lock = held._lock
+
+            def __enter__(self):
+                self.lock.acquire()
+
+            def __exit__(self, *exc):
+                self.lock.release()
+                looked.release()
+
+        def read(i):
+            try:
+                results[i] = held.hunk(numbers[i])
+            except Exception as e:
+                results[i] = e
+        held._lock = Watched()
+        threads = [threading.Thread(target=read, args=(i,), daemon=True)
+                   for i in range(len(numbers))]
+        for thread in threads:
+            thread.start()
+        for _ in threads:
+            self.assertTrue(looked.acquire(timeout=10))
+        meanwhile()
+        for thread in threads:
+            thread.join(10)
+        self.assertFalse(any(thread.is_alive() for thread in threads), 'a reader hangs')
+        held._lock = Watched.lock
+        self.assertEqual(held._unpacking, {})       # nothing is left to wait for
+        return results
+
+    def test_hunk_wanted_by_several_threads_is_unpacked_once(self):
+        _, _, source = self.open('chd/dvd.chd')
+        held, release = source.chd, threading.Event()
+        seen = self.count_unpacking(held, lambda: release.wait(10))
+
+        class Full(OrderedDict):        # what goes in is dropped before anyone sees it
+            def __setitem__(self, number, found):
+                pass
+        held._hunks = Full()
+        self.assertEqual(self.read_at_once(held, [0] * 4, release.set),
+                         [(ISO['plain'][:2 * BLOCK], BLOCK)] * 4)
+        self.assertEqual(len(seen), 1)
+        source.close()
+
+    def test_different_hunks_are_unpacked_at_the_same_time(self):
+        _, _, source = self.open('chd/dvd.chd')
+        together = threading.Barrier(2, timeout=10)     # an error unless both get there
+        seen = self.count_unpacking(source.chd, together.wait)
+        self.assertEqual(self.read_at_once(source.chd, [0, 8]),
+                         [(ISO['plain'][n * BLOCK:(n + 2) * BLOCK], BLOCK) for n in (0, 16)])
+        self.assertEqual(len(seen), 2)
+        source.close()
+
+    def test_failure_reaches_all_who_wait_for_the_hunk(self):
+        for error, expected in ((chdcodecs.Damaged('torn'), OSError), (MemoryError(), MemoryError)):
+            _, _, source = self.open('chd/dvd.chd')
+            held, release = source.chd, threading.Event()
+            codecs = held._codecs
+
+            def fail():
+                release.wait(10)
+                raise error
+            self.count_unpacking(held, fail)
+            results = self.read_at_once(held, [0] * 4, release.set)
+            self.assertEqual([type(result) for result in results], [expected] * 4)
+            held._codecs = codecs
+            self.assertEqual(held.hunk(0), (ISO['plain'][:2 * BLOCK], BLOCK))   # and is tried anew
+            source.close()
 
     def test_file_is_closed_with_the_last_of_its_tracks(self):
         fmt, key = containers.identify(fixture('gdrom.chd'))

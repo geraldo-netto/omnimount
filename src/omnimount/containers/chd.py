@@ -166,6 +166,11 @@ def codec(name, hunk_bytes):
 # The file
 # --------------------------------------------------------------------------
 
+class Awaited(threading.Event):
+    """Set once a hunk that others wait for is unpacked, or could not be."""
+    found = None            # the hunk; handed over here, as the cache may drop it any time
+
+
 class Chd:
     """An open .chd file: gives its hunks, unpacked.  Shared by the sources of
     its tracks, and closed when the last of them is."""
@@ -178,6 +183,7 @@ class Chd:
         self.users = 0
         self._lock = threading.Lock()
         self._hunks = OrderedDict()             # number -> (bytes, bytes per unit): the last used
+        self._unpacking = {}                    # number -> Awaited, or None: nobody waits
         self._map = None
         try:
             self._read_header()
@@ -376,11 +382,29 @@ class Chd:
             if found is not None:
                 self._hunks.move_to_end(number)
                 return found
-        found = self._unpack(number)
-        with self._lock:
-            self._hunks[number] = found
-            while len(self._hunks) > max(4, CACHE // self.hunk_bytes):
-                self._hunks.popitem(last=False)
+            # Threads that read a file together want the same hunk at the same
+            # time: the first unpacks it and the others wait.
+            mine = number not in self._unpacking
+            if mine:
+                self._unpacking[number] = None      # most often nobody comes to wait
+            else:
+                awaited = self._unpacking[number] = self._unpacking[number] or Awaited()
+        if not mine:
+            awaited.wait()
+            # If that failed, trying it here as well gives this thread its own error.
+            return awaited.found or self._unpack(number)
+        try:
+            found = self._unpack(number)
+        finally:
+            with self._lock:
+                awaited = self._unpacking.pop(number)
+                if found is not None:
+                    self._hunks[number] = found
+                    while len(self._hunks) > max(4, CACHE // self.hunk_bytes):
+                        self._hunks.popitem(last=False)
+            if awaited is not None:
+                awaited.found = found
+                awaited.set()
         return found
 
     def _unpack(self, number):
