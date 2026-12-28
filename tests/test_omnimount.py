@@ -408,6 +408,13 @@ class Containers(ContainerCase):
         self.assertEqual(chosen.address, 12000)
         self.check_source(source, ISO['session2'])
 
+    def test_position_beyond_what_the_system_can_count(self):
+        for name in ('mode1.cue', 'cooked.cue'):
+            _, _, source = self.open(name)
+            for pos in ((1 << 63) - 1, 1 << 63, 1 << 70):
+                self.assertEqual(source.read(pos, 10), b'')
+            source.close()
+
     def test_bare_raw_image(self):
         container, chosen, source = self.open('bare.img')
         self.assertEqual((len(container.tracks), chosen.kind), (1, 'raw image'))
@@ -1225,6 +1232,14 @@ class Nero(ContainerCase):
             self.assertEqual([(t.session, t.address) for t in container.tracks],
                              [(1, 0), (2, two_sessions()[1])])
             check_sessions(self, name)
+
+    def test_track_that_begins_further_out_than_a_file_can_reach(self):
+        for offset in ((1 << 63) - 1, 1 << 63, (1 << 64) - 1):
+            for mode in (0x00, 0x05):
+                write(image('far.nrg'), nrg_bytes(
+                    ISO['plain'], [nrg_tao([(offset, 1 << 40, mode, 0)])]))
+                with self.assertRaisesRegex(ImageError, 'no filesystem found'):
+                    open_image(image('far.nrg'))
 
     def test_track_at_once_new(self):
         _, chosen, source = self.open('nerotao.nrg')

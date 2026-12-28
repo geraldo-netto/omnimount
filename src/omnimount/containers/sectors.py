@@ -13,6 +13,7 @@ from abc import abstractmethod
 
 from ..api import BLOCK, BlockSource, ImageError, Track
 
+FARTHEST = (1 << 63) - 1                  # the largest position in a file
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'   # start of every raw data sector
 
 
@@ -55,6 +56,12 @@ def open_readonly(path):
         raise ImageError('cannot open %s: %s' % (path, e.strerror))
 
 
+def read_at(fd, size, offset):
+    """os.pread(), but there is just nothing where no file can reach: a damaged
+    index may put a track further out than the system can count."""
+    return os.pread(fd, size, offset) if offset <= FARTHEST - size else b''
+
+
 def header_data_offset(head):
     """Where the user data starts in a raw sector that begins with `head`: 16
     for mode 1, 24 for mode 2 (XA), None when that is no sector header."""
@@ -71,14 +78,14 @@ def detect_layout(fd, offset=0):
     clue is the signature of an ISO 9660 or High Sierra volume, which sits in
     sector 16 wherever each sector size would put it.
     """
-    head = os.pread(fd, 16, offset)
+    head = read_at(fd, 16, offset)
     if len(head) == 16 and head[:12] == SYNC:
         sector_size = 2352                  # also when there is no second sector
-        if os.pread(fd, 12, offset + 2352) != SYNC and os.pread(fd, 12, offset + 2448) == SYNC:
+        if read_at(fd, 12, offset + 2352) != SYNC and read_at(fd, 12, offset + 2448) == SYNC:
             sector_size = 2448
         return sector_size, (24 if head[15] == 2 else 16)
     for sector_size, data_offset in ((2048, 0), (2336, 8), (2352, 16), (2352, 24)):
-        start = os.pread(fd, 14, offset + 16 * sector_size + data_offset)
+        start = read_at(fd, 14, offset + 16 * sector_size + data_offset)
         if start[1:6] == b'CD001' or start[9:14] == b'CDROM':
             return sector_size, data_offset
     return None
@@ -125,10 +132,10 @@ class SectorFileSource(BoundedSource):
 
     def _read(self, pos, size):
         if self.data_offset == 0 and self.sector_size == BLOCK:
-            return os.pread(self.fd, size, self.offset + pos)
+            return read_at(self.fd, size, self.offset + pos)
         index, within = divmod(pos, BLOCK)
         count = (within + size + BLOCK - 1) // BLOCK
-        buf = memoryview(os.pread(self.fd, count * self.sector_size,
+        buf = memoryview(read_at(self.fd, count * self.sector_size,
                                   self.offset + index * self.sector_size))
         skip, step = self.data_offset, self.sector_size
         if count == 1:

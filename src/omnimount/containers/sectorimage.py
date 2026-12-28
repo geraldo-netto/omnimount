@@ -7,7 +7,7 @@ import os
 from functools import partial
 
 from ..api import BlockSource, Container, ImageError
-from .sectors import SectorFileSource, header_data_offset, open_readonly
+from .sectors import SectorFileSource, header_data_offset, open_readonly, read_at
 from .spans import open_span
 
 
@@ -68,7 +68,7 @@ class SectorContainer(Container):
             if track.sector_size >= 2352:
                 # The sector header knows better than any index whether the user
                 # data starts after 16 bytes (mode 1) or 24 (mode 2 XA).
-                data_offset = header_data_offset(os.pread(fd, 16, track.offset)) or data_offset
+                data_offset = header_data_offset(read_at(fd, 16, track.offset)) or data_offset
         except OSError as e:
             os.close(fd)
             raise ImageError('cannot read %s: %s' % (track.file, e.strerror))
