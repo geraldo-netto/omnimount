@@ -1617,7 +1617,8 @@ class HighSierraVolumes(ContainerCase):
 
 def run(*args, **kw):
     kw.setdefault('env', dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs')))
-    return subprocess.run([OMNIMOUNT, *args], capture_output=True, text=True, **kw)
+    kw.setdefault('text', True)
+    return subprocess.run([OMNIMOUNT, *args], capture_output=True, **kw)
 
 
 def mounted(path):
@@ -1689,6 +1690,34 @@ class Mounting(unittest.TestCase):
                 mountpoint = self.mount(image(name))
                 self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, tree)))
                 self.assertEqual(run('unmount', mountpoint).returncode, 0)
+
+    def test_names_that_are_not_valid_text(self):
+        name = os.fsdecode(b'Jos\xe9.cue')
+        shutil.copy(image('cooked.cue'), image(name))
+        mountpoint = os.path.join(T, 'discs', name[:-4])
+
+        def output(*args, **env):
+            result = run(*args, text=False, env=dict(
+                os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs'), **env))
+            self.assertEqual((result.returncode, result.stderr), (0, b''))
+            return result.stdout
+
+        for env in ({}, {'PYTHONIOENCODING': 'ascii'}, {'PYTHONIOENCODING': 'latin-1'}):
+            with self.subTest(env):
+                self.assertEqual(output('mount', image(name), **env),
+                                 os.fsencode(mountpoint) + b'\n')
+                self.assertEqual(output('list', **env), os.fsencode(
+                    '%s\t%s\n' % (image(name), mountpoint)))
+                self.assertIn(b'mounted at:  ' + os.fsencode(mountpoint) + b'\n',
+                              output('info', image(name), **env))
+                self.assertEqual(output('unmount', image(name), **env), b'')
+
+    def test_characters_the_terminal_does_not_have(self):
+        shutil.copy(image('cooked.cue'), image('\u65e5\xe9.cue'))
+        result = run('info', image('\u65e5\xe9.cue'), text=False,
+                     env=dict(os.environ, PYTHONIOENCODING='latin-1'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'?\xe9.cue\n', result.stdout)
 
     def test_given_mount_point_is_kept(self):
         mountpoint = os.path.join(T, 'mnt')
@@ -1991,6 +2020,31 @@ class NemoExtension(unittest.TestCase):
         self.assertEqual(self.labels(os.path.join(T, 'img')), [])                   # a folder
         self.assertEqual(self.labels(image('mode1.cue'), image('mode2.cue')), [])   # two files
         self.assertEqual(self.labels(image('mode1.cue'), scheme='sftp'), [])
+
+    def mount_from_the_menu(self, path):
+        """What the extension opens after mounting `path`, and what it complains of."""
+        from gi.repository import GLib
+        loop, opened, errors = GLib.MainLoop(), [], []
+        extension = EXTENSION.OmniMountExtension()
+        launch = mock.Mock(side_effect=lambda uri, context: (opened.append(uri), loop.quit()))
+        with mock.patch.dict(os.environ, OMNIMOUNT_ROOT=os.path.join(T, 'discs')), \
+                mock.patch.object(EXTENSION.Gio.AppInfo, 'launch_default_for_uri', launch), \
+                mock.patch.object(EXTENSION.OmniMountExtension, 'show_error',
+                                  lambda self, *args: (errors.append(args), loop.quit())):
+            extension.on_mount(None, None, path)
+            timer = GLib.timeout_add_seconds(20, loop.quit)
+            loop.run()
+            GLib.source_remove(timer)
+        self.addCleanup(run, 'unmount', path)
+        return opened, errors
+
+    @unittest.skipUnless(shutil.which('fusermount3') and os.path.exists('/dev/fuse'),
+                         'mounting needs fusermount3 and /dev/fuse')
+    def test_folder_whose_name_is_not_valid_text_is_opened(self):
+        name = os.fsdecode(b'Jos\xe9.cue')
+        shutil.copy(image('cooked.cue'), image(name))
+        self.assertEqual(self.mount_from_the_menu(image(name)),
+                         (['file://' + T + '/discs/Jos%E9'], []))
 
     @unittest.skipUnless(shutil.which('fusermount3') and os.path.exists('/dev/fuse'),
                          'mounting needs fusermount3 and /dev/fuse')

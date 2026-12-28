@@ -133,22 +133,24 @@ class OmniMountExtension(GObject.GObject, Nemo.MenuProvider, Nemo.NameAndDescPro
         except GLib.Error as e:
             self.show_error(window, failure, e.message)
             return
-        process.communicate_utf8_async(None, None, self.on_finished, window, failure, on_success)
+        process.communicate_async(None, None, self.on_finished, window, failure, on_success)
 
     def on_finished(self, process, result, window, failure, on_success):
         try:
-            _, out, err = process.communicate_utf8_finish(result)
+            _, out, err = process.communicate_finish(result)
         except GLib.Error as e:
             self.show_error(window, failure, e.message)
             return
+        # Bytes: what is printed is a file name, which need not be valid text.
+        out, err = out.get_data() or b'', err.get_data() or b''
         if not process.get_if_exited() or process.get_exit_status() != 0:
-            message = (err or '').strip()
+            message = err.decode('utf-8', 'replace').strip()
             if message.startswith('omnimount: '):
                 message = message[len('omnimount: '):]
             message = message or 'omnimount ended unexpectedly.'
             self.show_error(window, failure, message[0].upper() + message[1:])
         elif on_success:
-            on_success((out or '').strip())
+            on_success(os.fsdecode(out).strip())
 
     def show_error(self, window, title, detail):
         parent = window if isinstance(window, Gtk.Window) else None

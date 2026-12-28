@@ -4,6 +4,8 @@
 """The `omnimount` command."""
 
 import argparse
+import codecs
+import io
 import os
 import shutil
 import subprocess
@@ -12,6 +14,26 @@ import sys
 from . import mounting
 from .api import BLOCK, ImageError
 from .images import image_key, open_image, track_mounts
+
+
+def _any_character(error):
+    """What to print for a character the terminal's encoding does not have: the
+    byte it stands for when it comes from a file name that is not valid text,
+    else a question mark."""
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    code = ord(error.object[error.start])
+    return (bytes([code - 0xdc00]) if 0xdc80 <= code <= 0xdcff else '?'), error.start + 1
+
+
+def print_any_name():
+    """Let print() take every file name, and give it as the bytes it consists of."""
+    out = sys.stdout
+    if isinstance(out, io.TextIOWrapper):       # neither closed nor replaced by a caller
+        codecs.register_error('omnimount', _any_character)
+        encoding, line_buffering = out.encoding, out.line_buffering
+        sys.stdout = io.TextIOWrapper(out.detach(), encoding, 'omnimount',
+                                      line_buffering=line_buffering)
 
 
 def open_folder(path):
@@ -166,6 +188,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_info)
 
     args = parser.parse_args(argv)
+    print_any_name()
     try:
         return args.func(args)
     except (ImageError, OSError) as e:
