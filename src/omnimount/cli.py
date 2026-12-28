@@ -40,7 +40,7 @@ def open_folder(path):
     opener = shutil.which('xdg-open')
     if opener:
         # Through a shell that does not wait for it: the opener is then nobody's
-        # child, and no zombie is left to a omnimount that stays in the foreground.
+        # child, and no zombie is left to an omnimount that stays in the foreground.
         subprocess.call(['/bin/sh', '-c', '"$0" "$1" &', opener, path],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, start_new_session=True)

@@ -145,7 +145,7 @@ class Lock:
     that two omnimount processes neither pick the same one nor remove what the
     other has just picked.  Let go by release(), or when the process ends;
     processes forked meanwhile do not hold it.  Whoever cannot get it in
-    reasonable time goes ahead without: a omnimount that hangs must not stop
+    reasonable time goes ahead without: an omnimount that hangs must not stop
     all the others."""
 
     def __init__(self):
