@@ -47,7 +47,7 @@ from collections import OrderedDict
 from ..api import BLOCK, BlockSource, Container, ContainerFormat, ImageError, Track
 from .chdcodecs import Bits, Damaged, code_table, read_symbol, unpack_flac, unpack_huffman
 from .gdi import HighDensityArea
-from .sectors import open_readonly
+from .sectors import open_readonly, user_data_offset
 
 try:
     from compression import zstd            # Python 3.14
@@ -67,24 +67,15 @@ STORED, COPY, PARENT = 4, 5, 6
 # Only in the compressed map: repeats of the last, and places told by the last.
 REPEAT_FEW, REPEAT_MANY, COPY_SAME, COPY_NEXT, PARENT_SELF, PARENT_SAME, PARENT_NEXT = range(7, 14)
 
-# track type -> (name for people, bytes stored per sector, where the user data starts)
+# track type -> (mode, bytes stored per sector)
 TYPES = {
-    'MODE1': ('MODE1/2048', 2048, 0),
-    'MODE1/2048': ('MODE1/2048', 2048, 0),
-    'MODE1_RAW': ('MODE1/2352', 2352, 16),
-    'MODE1/2352': ('MODE1/2352', 2352, 16),
-    'MODE2': ('MODE2/2336', 2336, 8),
-    'MODE2/2336': ('MODE2/2336', 2336, 8),
-    'MODE2_FORM_MIX': ('MODE2/2336', 2336, 8),
-    'MODE2_FORM1': ('MODE2/2048', 2048, 0),
-    'MODE2/2048': ('MODE2/2048', 2048, 0),
-    'MODE2_FORM2': ('MODE2/2324', 2324, None),      # no 2048-byte blocks in there
-    'MODE2/2324': ('MODE2/2324', 2324, None),
-    'MODE2_RAW': ('MODE2/2352', 2352, 24),
-    'MODE2/2352': ('MODE2/2352', 2352, 24),
-    'CDI/2352': ('MODE2/2352', 2352, 24),
-    'AUDIO': ('AUDIO', 2352, None),
-    'CDG': ('AUDIO', 2352, None),
+    'MODE1': ('MODE1', 2048), 'MODE1/2048': ('MODE1', 2048),
+    'MODE1_RAW': ('MODE1', 2352), 'MODE1/2352': ('MODE1', 2352),
+    'MODE2': ('MODE2', 2336), 'MODE2/2336': ('MODE2', 2336), 'MODE2_FORM_MIX': ('MODE2', 2336),
+    'MODE2_FORM1': ('MODE2', 2048), 'MODE2/2048': ('MODE2', 2048),
+    'MODE2_FORM2': ('MODE2', 2324), 'MODE2/2324': ('MODE2', 2324),
+    'MODE2_RAW': ('MODE2', 2352), 'MODE2/2352': ('MODE2', 2352), 'CDI/2352': ('MODE2', 2352),
+    'AUDIO': ('AUDIO', 2352), 'CDG': ('AUDIO', 2352),
 }
 TRACK_TAGS = (b'CHTR', b'CHT2', b'CHGT', b'CHGD')
 GDROM_TAGS = (b'CHGT', b'CHGD')
@@ -596,13 +587,15 @@ class ChdFormat(ContainerFormat):
         frame = address = 0         # where the next track is in the image, and on the disc
         for number in sorted(found):
             m = found[number]
-            kind, sector_size, data_offset = TYPES[m.group(2)]
+            mode, sector_size = TYPES[m.group(2)]
+            data_offset = user_data_offset(mode, sector_size)
             frames, pregap, postgap = (int(m.group(i) or 0) for i in (3, 4, 6))
             # The pregap is among the track's frames only where its type says
             # so with a "V"; either way the track proper comes after it.
             stored = pregap if (m.group(5) or '').startswith('V') else 0
             tracks.append(ChdTrack(
-                number=number, kind=kind, is_data=data_offset is not None, file=path,
+                number=number, is_data=data_offset is not None, file=path,
+                kind=mode if mode == 'AUDIO' else '%s/%d' % (mode, sector_size),
                 address=address + pregap, first=frame + stored, blocks=max(frames - stored, 0),
                 sector_size=sector_size, data_offset=data_offset))
             address += frames + postgap + (pregap - stored)

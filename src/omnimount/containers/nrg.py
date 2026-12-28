@@ -23,7 +23,7 @@ import os
 import struct
 
 from ..api import ContainerFormat, ImageError
-from .sectors import SectorContainer, SectorTrack, default_data_offset
+from .sectors import SectorContainer, SectorTrack, user_data_offset
 
 # mode code -> (name, sector size without subchannel data, bytes of subchannel data)
 MODES = {
@@ -91,11 +91,11 @@ class NeroFormat(ContainerFormat):
         def add(mode, stride, offset, length, address):
             name, main_size, subchannel = MODES.get(mode, ('AUDIO', 2352, 0))
             stride = stride or main_size + subchannel
-            is_data = name != 'AUDIO'
+            data_offset = user_data_offset(name, main_size)
             tracks.append(SectorTrack(
-                number=len(tracks) + 1, kind='%s/%d' % (name, stride), is_data=is_data,
+                number=len(tracks) + 1, kind='%s/%d' % (name, stride), is_data=data_offset is not None,
                 file=path, address=address, sector_size=stride,
-                data_offset=default_data_offset(main_size, name != 'MODE1') if is_data else None,
+                data_offset=data_offset,
                 offset=offset, blocks=length // stride))
 
         at = 0

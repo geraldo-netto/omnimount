@@ -15,22 +15,19 @@ from collections import OrderedDict
 from ..api import ImageError
 from .gdi import HIGH_DENSITY, GdRom
 from .indexed import IndexFormat, find_data_file, frames, read_text
-from .sectors import SectorContainer, SectorTrack
+from .sectors import SectorContainer, SectorTrack, user_data_offset
 
-# cue TRACK mode -> (bytes per sector in the file, offset of the user data).
-# None means the track holds no user data blocks (audio and the like).
-MODES = {
-    'MODE1/2048': (2048, 0),
-    'MODE1/2352': (2352, 16),
-    'MODE2/2048': (2048, 0),
-    'MODE2/2336': (2336, 8),
-    'MODE2/2352': (2352, 24),
-    'CDI/2336': (2336, 8),
-    'CDI/2352': (2352, 24),
-    'MODE2/2324': (2324, None),
-    'AUDIO': (2352, None),
-    'CDG': (2448, None),
-}
+MODE = re.compile(r'(MODE1|MODE2|CDI)/(2048|2324|2336|2352)$')
+
+
+def _sector_layout(mode):
+    """(bytes per sector in the file, offset of the user data) for the mode of
+    a TRACK; None for the latter when there is none, as in audio."""
+    m = MODE.match(mode)
+    if not m:
+        return (2448 if mode == 'CDG' else 2352), None
+    size = int(m.group(2))
+    return size, user_data_offset('MODE2' if m.group(1) == 'CDI' else mode, size)
 
 
 class _Entry:
@@ -39,7 +36,7 @@ class _Entry:
     def __init__(self, number, mode, path, high_density):
         self.number, self.mode, self.path = number, mode, path
         self.high_density = high_density    # in that area of a GD-ROM
-        self.sector_size, self.data_offset = MODES.get(mode, (2352, None))
+        self.sector_size, self.data_offset = _sector_layout(mode)
         self.indexes = {}
         self.pregap = 0
         self.start = 0            # byte offset where the track's part of the file begins

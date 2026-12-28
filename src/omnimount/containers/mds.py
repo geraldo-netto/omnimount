@@ -21,7 +21,7 @@ import struct
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file
-from .sectors import SectorTrack, default_data_offset
+from .sectors import SectorTrack, user_data_offset
 
 SIGNATURE = b'MEDIA DESCRIPTOR'
 KINDS = {1: 'AUDIO', 2: 'MODE1', 4: 'MODE2 FORM1', 5: 'MODE2 FORM2'}   # others: MODE2
@@ -73,16 +73,16 @@ class MdsFormat(IndexFormat):
                 start_sector, start_offset, files, footer = \
                     struct.unpack_from('<IQII', index, at + 36)
                 length = struct.unpack_from('<I', index, extra + 4)[0] if extra else None
-                kind = mode & 7                 # 0xA9 audio, 0xAA mode 1, 0xAB mode 2 ...
-                is_data = kind != 1
+                kind = KINDS.get(mode & 7, 'MODE2')     # 0xA9 audio, 0xAA mode 1 ...
                 main_size = sector_size - (96 if subchannel == SUBCHANNEL else 0)
+                data_offset = user_data_offset(kind, main_size)
                 tracks.append(SectorTrack(
                     number=point,
-                    kind='%s/%d' % (KINDS.get(kind, 'MODE2'), sector_size),
-                    is_data=is_data,
+                    kind='%s/%d' % (kind, sector_size),
+                    is_data=data_offset is not None,
                     file=self._data_file(path, index, footer) if files else path,
                     address=start_sector, sector_size=sector_size,
-                    data_offset=default_data_offset(main_size, kind != 2) if is_data else None,
+                    data_offset=data_offset,
                     offset=start_offset, blocks=length))
         return tracks
 

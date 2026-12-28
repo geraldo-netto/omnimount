@@ -26,11 +26,16 @@ class SectorTrack(Track):
     )
 
 
-def default_data_offset(sector_size, mode2=False):
-    """Where user data starts in a sector when no sector header says otherwise."""
-    if sector_size >= 2352:
-        return 24 if mode2 else 16
-    return 8 if sector_size == 2336 else 0
+def user_data_offset(mode, size):
+    """Where the user data starts in a sector of `size` bytes when no sector
+    header says otherwise, or None when there is none in blocks of 2048 bytes.
+    `mode` is "AUDIO", or begins with "MODE1" or "MODE2".  The one place that
+    knows this, however a format spells its modes."""
+    if mode == 'AUDIO' or size == 2324:     # 2324: mode 2 form 2, for sound and video
+        return None
+    if size >= 2352:                        # with subchannel data after it or without
+        return 16 if mode.startswith('MODE1') else 24
+    return 8 if size == 2336 else 0
 
 
 def open_readonly(path):

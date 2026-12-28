@@ -20,7 +20,7 @@ import re
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file, names_in, peek_text, read_text
-from .sectors import SectorContainer, SectorTrack, SpanSource, default_data_offset
+from .sectors import SectorContainer, SectorTrack, SpanSource, user_data_offset
 
 HIGH_DENSITY = 45000
 
@@ -86,7 +86,7 @@ class GdiFormat(IndexFormat):
                 number=number, kind='MODE1/%d' % sector_size if is_data else 'AUDIO',
                 is_data=is_data, file=find_data_file(path, m.group(5) or m.group(6) or ''),
                 address=address, sector_size=sector_size,
-                data_offset=default_data_offset(sector_size) if is_data else None,
+                data_offset=user_data_offset('MODE1' if is_data else 'AUDIO', sector_size),
                 offset=int(m.group(7)), blocks=None))
         if not tracks:
             raise ImageError('%s lists no tracks' % os.path.basename(path))

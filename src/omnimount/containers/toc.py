@@ -21,21 +21,15 @@ import re
 
 from ..api import ImageError
 from .indexed import IndexFormat, find_data_file, frames, peek_text, read_text
-from .sectors import SectorTrack
+from .sectors import SectorTrack, user_data_offset
 
 HEADER = re.compile(r'^\s*(CD_DA|CD_ROM_XA|CD_ROM|CD_I)\b', re.M)
 MSF = r'(\d+):(\d+):(\d+)'
 
-# TRACK mode -> (bytes per sector in the file, offset of the user data or None)
+# TRACK mode -> bytes per sector in the file
 MODES = {
-    'AUDIO': (2352, None),
-    'MODE1': (2048, 0),
-    'MODE1_RAW': (2352, 16),
-    'MODE2': (2336, 8),
-    'MODE2_FORM1': (2048, 0),
-    'MODE2_FORM2': (2324, None),
-    'MODE2_FORM_MIX': (2336, 8),
-    'MODE2_RAW': (2352, 24),
+    'AUDIO': 2352, 'MODE1': 2048, 'MODE1_RAW': 2352, 'MODE2': 2336, 'MODE2_FORM1': 2048,
+    'MODE2_FORM2': 2324, 'MODE2_FORM_MIX': 2336, 'MODE2_RAW': 2352,
 }
 
 
@@ -55,8 +49,8 @@ class _Entry:
 
     def __init__(self, mode, subchannel):
         self.mode = mode
-        size, self.data_offset = MODES[mode]
-        self.stride = size + (96 if subchannel else 0)
+        self.data_offset = user_data_offset(mode, MODES[mode])
+        self.stride = MODES[mode] + (96 if subchannel else 0)
         self.pieces = []        # (file or None, byte offset, length in sectors or None)
         self.start = 0          # sectors from the first piece to the track proper
 
