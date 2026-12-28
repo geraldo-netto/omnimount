@@ -43,7 +43,7 @@ from omnimount.api import (BLOCK, ROOT_INO, BlockSource, Container, ContainerFor
 from omnimount.filesystems.highsierra import HighSierra            # noqa: E402
 from omnimount.fuse import FuseServer                              # noqa: E402
 from omnimount.filesystems.iso9660 import Iso9660                  # noqa: E402
-from omnimount.images import candidates, image_key, open_image     # noqa: E402
+from omnimount.images import candidates, image_keys, open_image    # noqa: E402
 
 OMNIMOUNT = os.environ.get('OMNIMOUNT_BIN') or os.path.join(ROOT, 'omnimount')  # command under test
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
@@ -240,6 +240,10 @@ class MemorySource(BlockSource):
         if pos < 0:
             raise OSError('negative position')
         return self.data[pos:pos + size]
+
+
+def image_key(path):
+    return image_keys(path)[0]
 
 
 def track(address=0):
@@ -2516,6 +2520,27 @@ class Mounting(unittest.TestCase):
             self.assertEqual(run('unmount', image('twodata.cue')).returncode, 0)
             self.assertEqual([line.split('\t')[1] for line in run('list').stdout.splitlines()],
                              [left] if left else [])
+
+    def test_disc_with_two_indexes_is_one_image(self):
+        write(image('both/Disc.img'), raw_sectors(ISO['rr'], 1))
+        write(image('both/Disc.cue'),
+              'FILE "Disc.img" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n')
+        write(image('both/Disc.ccd'),
+              ccd_text([([(1, 4, 0, 1, None, 0)], len(ISO['rr']) // BLOCK)]))
+        write(image('both/Disc 2.cue'),             # another disc with a like name
+              'FILE "../cooked.iso" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n')
+        names = [image('both/Disc.' + ending) for ending in ('ccd', 'cue', 'img')]
+        for first in names:
+            mountpoint = self.mount(first)
+            for name in names:
+                self.assertEqual(self.mount(name), mountpoint)
+                self.assertIn('mounted at:  ' + mountpoint, run('info', name).stdout)
+                if EXTENSION:
+                    self.assertEqual(EXTENSION.image_state(name), (True, mountpoint))
+            self.assertIn('not mounted', run('info', image('both/Disc 2.cue')).stdout)
+            self.assertEqual(len(run('list').stdout.splitlines()), 1)
+            self.assertEqual(run('unmount', names[names.index(first) - 1]).returncode, 0)
+            self.assertEqual(run('list').stdout, '')
 
     def test_given_mount_point_must_be_empty_and_stays_the_only_one(self):
         full, mountpoint = os.path.join(T, 'full'), os.path.join(T, 'mnt2')

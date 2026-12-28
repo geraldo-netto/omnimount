@@ -10,17 +10,20 @@ from .api import BLOCK, ImageError
 
 
 class OpenedImage:
-    def __init__(self, key, name, track, source, volume):
+    def __init__(self, key, names, track, source, volume):
         self.key = key              # canonical path identifying the image
-        self.name = name            # what a mount of it is listed under: see mount_name()
+        self.name = names[0]        # what a mount of it is listed under: see mount_name()
+        self.names = names          # and what it may be, if mounted by another index
         self.track = track          # the Track that was opened
         self.source = source        # its BlockSource
         self.volume = volume        # the Volume found on it
 
 
-def image_key(path):
-    """The canonical path of the image that the file at `path` belongs to."""
-    return containers.identify(path)[1]
+def image_keys(path):
+    """The canonical path of the image that the file at `path` belongs to, and
+    those of any others that describe the same disc."""
+    key = containers.identify(path)[1]
+    return [key] + containers.same_images(key)
 
 
 def mount_name(key, track_number=None):
@@ -28,6 +31,12 @@ def mount_name(key, track_number=None):
     followed by the track when that is not the one mounted by default, so
     that two tracks of one image can be mounted side by side."""
     return key if track_number is None else '%s (track %d)' % (key, track_number)
+
+
+def find_mounted(names, mounts):
+    """Where the first of `names` that is in `mounts` (name -> mount point) is
+    mounted, or None."""
+    return next((mounts[name] for name in names if name in mounts), None)
 
 
 def track_mounts(key, mounts):
@@ -81,6 +90,7 @@ def open_image(path, track_number=None):
             raise ImageError(('not a file: %s' if os.path.exists(key) else 'no such file: %s')
                              % path)
         container = fmt.open(key)
+        keys = [key] + containers.same_images(key)
     tracks = candidates(container, track_number)
     usual = track_number is None or tracks[0] == candidates(container)[0]
     refusal = None
@@ -92,5 +102,5 @@ def open_image(path, track_number=None):
             refusal = refusal or e
     else:
         raise refusal
-    return OpenedImage(key, mount_name(key, None if usual else track.number),
-                       track, source, volume)
+    names = [mount_name(each, None if usual else track.number) for each in keys]
+    return OpenedImage(key, names, track, source, volume)

@@ -13,7 +13,7 @@ import sys
 
 from . import mounting, mountpoints, mounts
 from .api import BLOCK, ImageError
-from .images import image_key, open_image, track_mounts
+from .images import find_mounted, image_keys, open_image, track_mounts
 
 
 def _any_character(error):
@@ -52,7 +52,7 @@ def cmd_mount(args):
     lock = mountpoints.Lock()   # until it is mounted, so that no two pick the same place
     try:
         stuck = mountpoints.sweep()
-        existing = mounts.mounted_images().get(image.name)
+        existing = find_mounted(image.names, mounts.mounted_images())
         if existing:
             image.source.close()
             if existing in stuck:
@@ -96,12 +96,12 @@ def find_mount(target):
     place = os.path.join(os.path.realpath(folder), name)
     if place in images.values():
         return place
-    key = image_key(target)
-    mountpoint = images.get(key)
+    keys = image_keys(target)
+    mountpoint = find_mounted(keys, images)
     if mountpoint is None and os.path.realpath(target) in images.values():
         mountpoint = os.path.realpath(target)
     if mountpoint is None:                  # only another track of it is mounted?
-        others = track_mounts(key, images)
+        others = [place for key in keys for place in track_mounts(key, images)]
         if len(others) > 1:
             raise ImageError('several tracks of %s are mounted; name the mount point: %s'
                              % (target, ', '.join(others)))
@@ -144,7 +144,8 @@ def cmd_info(args):
     print('size:        %d blocks (%.1f MiB)'
           % (volume.block_count, volume.block_count * BLOCK / 2 ** 20))
     print('names from:  %s' % volume.naming)
-    print('mounted at:  %s' % (mounts.mounted_images().get(image.name) or '(not mounted)'))
+    print('mounted at:  %s' % (find_mounted(image.names, mounts.mounted_images()) or
+                              '(not mounted)'))
     return 0
 
 

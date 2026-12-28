@@ -165,14 +165,16 @@ class IndexFormat(ContainerFormat):
         near.sort(key=lambda name: (-len(name), name))
         return [os.path.join(folder, name) for name in near]
 
+    def indexes_of(self, path):
+        """The indexes that name the data file at `path`, the closest first."""
+        for index in self.indexes_near(path):
+            if os.path.isfile(index) and self.is_index(index) and self._names(index, path):
+                yield os.path.realpath(index)
+
     def claim(self, path):
         if self.is_index(path):
             return path
-        if os.path.isfile(path):
-            for index in self.indexes_near(path):
-                if os.path.isfile(index) and self.is_index(index) and self._names(index, path):
-                    return os.path.realpath(index)
-        return None
+        return next(self.indexes_of(path), None)
 
     def _names(self, index, path):
         try:

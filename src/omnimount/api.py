@@ -57,6 +57,11 @@ class Track:
     def __setattr__(self, name, value):
         raise AttributeError('a track cannot be changed')
 
+    @property
+    def files(self):
+        """All files that hold some of the track."""
+        return (self.file,)
+
     def _values(self):
         return tuple(getattr(self, name) for name in self.FIELDS)
 

@@ -27,11 +27,6 @@ class SectorTrack(Track):
         'session',        # int: the session it was written in
     )
 
-    @property
-    def files(self):
-        """All files that hold some of the track."""
-        return (self.file,)
-
 
 def user_data_offset(mode, size):
     """Where the user data starts in a sector of `size` bytes when no sector

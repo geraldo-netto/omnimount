@@ -12,7 +12,7 @@ from .chd import ChdFormat
 from .cso import CsoFormat
 from .cue import CueSheetFormat
 from .gdi import GdiFormat
-from .indexed import remembering
+from .indexed import IndexFormat, remembering
 from .mds import MdsFormat
 from .nrg import NeroFormat
 from .raw import RawImageFormat
@@ -64,6 +64,32 @@ def image_of(path):
             return claimed[1] if claimed and _has_data(*claimed) else None
     except Exception:
         return None
+
+
+def same_images(key):
+    """The canonical paths of other images that are the same disc as that of
+    `key`: a .cue and a .ccd, say, that both describe one .img.  Such an image
+    can be mounted under either name."""
+    found = []
+    try:
+        with remembering():
+            tracks = _data_tracks(key)
+            for name in set(track[1] for track in tracks):
+                for fmt in FORMATS:
+                    if isinstance(fmt, IndexFormat):
+                        found += [index for index in fmt.indexes_of(name)
+                                  if index != key and index not in found and
+                                  _data_tracks(index) == tracks]
+    except (ImageError, OSError):       # what cannot be read is the same as nothing
+        pass
+    return found
+
+
+def _data_tracks(key):
+    """What is where in an image, for comparing it with another one."""
+    fmt, key = identify(key)
+    return [(track.number, os.path.realpath(name), getattr(track, 'offset', None))
+            for track in fmt.open(key).tracks if track.is_data for name in track.files]
 
 
 def _has_data(fmt, key):

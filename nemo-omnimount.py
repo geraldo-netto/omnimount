@@ -65,7 +65,10 @@ def image_state(path):
         key = containers.image_of(path)
         if key is None:
             return False, None
-        return True, mounts.mounted_images().get(key)
+        mounted = mounts.mounted_images()
+        if mounted and key not in mounted:      # perhaps by another index of the same disc?
+            key = next((same for same in containers.same_images(key) if same in mounted), key)
+        return True, mounted.get(key)
     except Exception:
         return False, None
 
