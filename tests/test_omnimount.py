@@ -44,6 +44,7 @@ from omnimount.images import image_key, open_image, select_track   # noqa: E402
 
 OMNIMOUNT = os.environ.get('OMNIMOUNT_BIN') or os.path.join(ROOT, 'omnimount')  # command under test
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
+GAME_AUDIO = b'\x11' * 800000    # where the audio of the GD-ROM will be; longer than a pregap
 T = None                # temporary directory holding the fixtures
 ISO = {}                # name -> bytes of a plain .iso built by genisoimage
 BUILDERS = []           # functions that add a format's fixtures; run by setUpModule
@@ -127,7 +128,7 @@ def setUpModule():
     genisoimage('plain', 'simple', '-V', 'PLAIN')
     genisoimage('session2', 'rich', '-R', '-C', '0,12000')   # blocks numbered from 12000
     write(os.path.join(T, 'game/1st_read.bin'), os.urandom(5000))
-    write(os.path.join(T, 'game/music.raw'), b'\x11' * 60000)  # stands where audio will be
+    write(os.path.join(T, 'game/music.raw'), GAME_AUDIO)       # stands where audio will be
     write(os.path.join(T, 'game/zdata/level1.dat'), os.urandom(30000))
     # like the audio of a real disc it takes up blocks but is not in the directory
     genisoimage('game', 'game', '-C', '0,45000', '-V', 'GAME', '-hide', 'music.raw')
@@ -662,14 +663,40 @@ class Alcohol(ContainerCase):
 # Dreamcast GD-ROM
 # --------------------------------------------------------------------------
 
+REDUMP_LOW = """\
+REM SINGLE-DENSITY AREA
+FILE "Game (Track 1).bin" BINARY
+  TRACK 01 MODE1/2352
+    INDEX 01 00:00:00
+FILE "Game (Track 2).bin" BINARY
+  TRACK 02 AUDIO
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+"""
+REDUMP_HIGH = """\
+REM HIGH-DENSITY AREA
+FILE "Game (Track 3).bin" BINARY
+  TRACK 03 MODE1/2352
+    INDEX 01 00:00:00
+FILE "Game (Track 4).bin" BINARY
+  TRACK 04 AUDIO
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+FILE "Game (Track 5).bin" BINARY
+  TRACK 05 MODE1/2352
+    INDEX 00 00:00:00
+    INDEX 01 00:03:00
+"""
+
+
 @fixtures
 def build_gdrom():
     # The game's filesystem, numbered from block 45000, cut in three: the part
     # taken up by music.raw becomes an audio track, as on a real disc, so the files
     # after it end up in a later data track than the directory.
     game = ISO['game']
-    first, rest = divmod(game.index(b'\x11' * 60000), BLOCK)
-    after = first + -(-60000 // BLOCK)
+    first, rest = divmod(game.index(GAME_AUDIO), BLOCK)
+    after = first + -(-len(GAME_AUDIO) // BLOCK)
     assert rest == 0
     assert 16 < first < after < len(game) // BLOCK
     gd = os.path.join(T, 'img', 'gd')
@@ -688,11 +715,41 @@ def build_gdrom():
     write(image('gdcut/track05.bin'), raw_sectors(game[after * BLOCK:], 1))
     write(image('gdcut/disc.gdi'),
           '2\n3 45000 4 2352 track03.bin 0\n5 %d 4 2352 track05.bin 0\n' % (45000 + after))
+    # the same disc as Redump describes it: a cue sheet, pregaps in the files
+    dc = os.path.join(T, 'img', 'dc')
+    audio = after - first - 225             # track 5 has a pregap of 225 sectors
+    assert audio > 150
+    parts = [raw_sectors(ISO['plain'], 1), os.urandom(2352 * 160),
+             raw_sectors(game[:first * BLOCK], 1), os.urandom(2352 * audio),
+             os.urandom(2352 * 225) + raw_sectors(game[after * BLOCK:], 1)]
+    for number, data in enumerate(parts, 1):
+        write(os.path.join(dc, 'Game (Track %d).bin' % number), data)
+    write(os.path.join(dc, 'Game.cue'), REDUMP_LOW + REDUMP_HIGH)
+    write(os.path.join(dc, 'spaced.cue'),
+          REDUMP_LOW + REDUMP_HIGH.replace('REM HIGH-DENSITY AREA', '  rem  High-Density   Area '))
+    write(os.path.join(dc, 'unmarked.cue'),
+          'REM GENRE Game\nREM COMMENT "HIGH-DENSITY AREA"\n' + (REDUMP_LOW + REDUMP_HIGH)
+          .replace('REM SINGLE-DENSITY AREA\n', '').replace('REM HIGH-DENSITY AREA\n', ''))
+    write(os.path.join(dc, 'nothing after.cue'), REDUMP_LOW + 'REM HIGH-DENSITY AREA\n')
+    write(os.path.join(dc, 'audio.cue'),
+          'REM HIGH-DENSITY AREA\nFILE "Game (Track 2).bin" BINARY\n'
+          '  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n')
+    # all tracks in one file, so that both areas are in it
+    starts = [sum(len(p) for p in parts[:i]) // 2352 for i in range(5)]
+    write(os.path.join(dc, 'joined.bin'), b''.join(parts))
+    write(os.path.join(dc, 'joined.cue'),
+          'FILE "joined.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+          '  TRACK 02 AUDIO\n    INDEX 00 %s\n    INDEX 01 %s\nREM HIGH-DENSITY AREA\n'
+          '  TRACK 03 MODE1/2352\n    INDEX 01 %s\n'
+          '  TRACK 04 AUDIO\n    INDEX 00 %s\n    INDEX 01 %s\n'
+          '  TRACK 05 MODE1/2352\n    INDEX 00 %s\n    INDEX 01 %s\n'
+          % tuple(msf(n) for n in (starts[1], starts[1] + 150, starts[2], starts[3],
+                                   starts[3] + 150, starts[4], starts[4] + 225)))
     # a dump of the ordinary CD area only
     write(image('lowdensity.gdi'), '1\n1 0 4 2048 cooked.iso 0\n')
     write(image('notes.gdi'), 'not a track list\n')
     LAYOUTS.extend([('gd/disc.gdi', 'game'), ('gd/Track 05.bin', 'game'),
-                    ('lowdensity.gdi', 'simple')])
+                    ('dc/Game.cue', 'game'), ('lowdensity.gdi', 'simple')])
 
 
 class GdRom(ContainerCase):
@@ -727,6 +784,72 @@ class GdRom(ContainerCase):
         source.close()
         with self.assertRaisesRegex(ImageError, 'not a data track'):
             open_image(image('gd/disc.gdi'), 4)
+
+    def test_cue_sheet_with_a_high_density_area(self):
+        low = len(ISO['plain']) // BLOCK
+        audio = os.path.getsize(image('dc/Game (Track 4).bin')) // 2352
+        boot = os.path.getsize(image('dc/Game (Track 3).bin')) // 2352
+        for name in ('dc/Game.cue', 'dc/spaced.cue', 'dc/joined.cue'):
+            with self.subTest(name):
+                container, chosen, source = self.open(name)
+                self.assertEqual([(t.number, t.address) for t in container.tracks],
+                                 [(1, 0), (2, low + 150), (3, 45000), (4, 45000 + boot + 150),
+                                  (5, 45000 + boot + audio + 225)])
+                self.assertEqual(chosen.number, 3)
+                self.assertEqual(source.layout,
+                                 '2352 bytes/sector, user data at +16, in 2 tracks')
+                game, after = ISO['game'], boot + audio + 225
+                for start, stop in ((0, boot), (after, len(game) // BLOCK)):
+                    self.assertEqual(source.read(start * BLOCK, (stop - start) * BLOCK),
+                                     game[start * BLOCK:stop * BLOCK])
+                self.assertEqual(source.read(boot * BLOCK, BLOCK), b'')     # the audio between
+                source.close()
+
+    def test_cue_sheet_mounts_the_game_by_default(self):
+        opened = open_image(image('dc/Game.cue'))
+        self.addCleanup(opened.source.close)
+        self.assertEqual((opened.track.number, opened.volume.label), (3, 'GAME'))
+        self.assertEqual(opened.name, image('dc/Game.cue'))
+        volume = opened.volume
+        level = volume.lookup(volume.lookup(volume.node(ROOT_INO), b'zdata'), b'level1.dat')
+        self.assertGreaterEqual(level.extents[0][0], opened.track.address
+                                + os.path.getsize(image('dc/Game (Track 3).bin')) // 2352)
+        with open(os.path.join(T, 'game/zdata/level1.dat'), 'rb') as f:     # in track 5
+            self.assertEqual(volume.read(level, 0, level.size), f.read())
+        self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'game')))
+
+    def test_cue_sheet_other_tracks_on_request(self):
+        opened = open_image(image('dc/Game.cue'), 1)
+        self.addCleanup(opened.source.close)
+        self.assertEqual(opened.volume.label, 'PLAIN')
+        self.assertEqual(opened.name, image('dc/Game.cue') + ' (track 1)')
+        self.assertEqual(describe_volume(opened.volume), describe_dir(os.path.join(T, 'simple')))
+
+    def test_cue_sheet_claims_its_data_files(self):
+        for number in range(1, 6):
+            fmt, key = containers.identify(image('dc/Game (Track %d).bin' % number))
+            self.assertEqual((fmt.name, key), ('cue sheet', image('dc/Game.cue')))
+        opened = open_image(image('dc/Game (Track 5).bin'))
+        self.assertEqual(opened.track.number, 3)
+        opened.source.close()
+
+    def test_cue_sheet_of_a_gdrom_needs_every_track_file(self):
+        with open(image('dc/Game.cue')) as f:
+            sheet = f.read()
+        names = [line.split('"')[1] for line in sheet.splitlines() if line.startswith('FILE')]
+        write(image('dc/Holes.cue'), sheet.replace(names[3], 'gone.bin'))
+        with self.assertRaisesRegex(ImageError, 'cannot open .*gone.bin'):
+            open_image(image('dc/Holes.cue'))
+
+    def test_cue_sheet_without_a_high_density_track(self):
+        for name in ('dc/unmarked.cue', 'dc/nothing after.cue'):    # the first data track
+            with self.subTest(name):
+                container, chosen, source = self.open(name)
+                self.assertEqual(chosen.number, 1)
+                self.assertTrue(all(t.address < 45000 for t in container.tracks))
+                self.check_source(source, ISO['plain'])
+        with self.assertRaisesRegex(ImageError, 'no data track'):
+            open_image(image('dc/audio.cue'))
 
     def test_low_density_only(self):
         _, chosen, source = self.open('lowdensity.gdi')
