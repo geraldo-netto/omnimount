@@ -1713,6 +1713,22 @@ class Mounting(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not os.path.exists(os.path.join(T, 'discs'))))
         self.assertTrue(wait_until(lambda: not self.servers(image('mode1.cue'))))
 
+    def test_killed_server_is_noticed_after_its_folder_was_looked_at(self):
+        # What the kernel then remembers of the folder outlives the server.
+        mountpoint = self.mount(image('mode1.cue'))
+        self.assertTrue(os.listdir(mountpoint) and os.stat(mountpoint))
+        os.kill(max(self.servers(image('mode1.cue'))), signal.SIGKILL)
+        self.assertTrue(wait_until(lambda: not mounted(mountpoint)))
+        self.assertTrue(wait_until(lambda: not os.path.exists(mountpoint)))
+
+        mountpoint = self.mount(image('mode1.cue'))
+        self.assertTrue(os.listdir(mountpoint) and os.stat(mountpoint))
+        self.kill(image('mode1.cue'))                     # this time with nobody to tidy up
+        self.assertIn('\tdead: ', run('list').stdout)
+        self.assertEqual(self.mount(image('mode1.cue')), mountpoint)
+        self.assertEqual(run('list').stdout, '%s\t%s\n' % (image('mode1.cue'), mountpoint))
+        self.assertEqual(describe_dir(mountpoint), describe_dir(os.path.join(T, 'rich')))
+
     def test_remount_outlives_a_server_that_was_detached_with_files_open(self):
         mountpoint = self.mount(image('mode1.cue'))
         with open(os.path.join(mountpoint, 'run.sh'), 'rb'):
@@ -1772,6 +1788,17 @@ class Mounting(unittest.TestCase):
             self.assertTrue(run('list', timeout=30).stdout.endswith('\tnot answering\n'))
             other = run('mount', image('cooked.cue'), timeout=30)
             self.assertEqual(other.stdout, os.path.join(T, 'discs', 'cooked') + '\n', other.stderr)
+        finally:
+            os.kill(server, signal.SIGCONT)
+
+    def test_server_that_stopped_after_its_folder_was_looked_at_is_noticed(self):
+        mountpoint = self.mount(image('mode1.cue'))
+        self.assertTrue(os.listdir(mountpoint) and os.stat(mountpoint))
+        server = max(self.servers(image('mode1.cue')))
+        os.kill(server, signal.SIGSTOP)
+        try:
+            self.assertTrue(run('list', timeout=30).stdout.endswith('\tnot answering\n'))
+            self.assertIn('does not answer', run('mount', image('mode1.cue'), timeout=30).stderr)
         finally:
             os.kill(server, signal.SIGCONT)
 

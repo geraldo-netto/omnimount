@@ -73,13 +73,16 @@ def probe(mountpoint):
     filesystem whose server has gone, or 'stuck' when no answer comes in time.
 
     The question is put from a thread of its own, because a server that has
-    stopped answering would otherwise hang whoever asks, for good.
+    stopped answering would otherwise hang whoever asks, for good.  It is about
+    free space, because that always reaches the server: the kernel remembers
+    what the folder itself looks like, and goes on giving that when the server
+    is long gone.
     """
     answer = []
 
     def ask():
         try:
-            os.stat(mountpoint)
+            os.statvfs(mountpoint)
             answer.append('alive')
         except OSError as e:
             answer.append('dead' if e.errno == errno.ENOTCONN else 'alive')
