@@ -326,6 +326,17 @@ class Containers(ContainerCase):
         self.assertEqual(source.layout, '2352 bytes/sector, user data at +24')
         self.check_source(source, ISO['rr'])
 
+    def test_cue_with_subchannel_data(self):
+        for mode in (1, 2):
+            write(image('sub%d.bin' % mode), raw_sectors(ISO['rr'], mode, 96))
+            write(image('sub%d.cue' % mode), 'FILE "sub%d.bin" BINARY\n  TRACK 01 MODE%d/2448\n'
+                  '    INDEX 01 00:00:00\n' % (mode, mode))
+            self.assertEqual(containers.image_of(image('sub%d.bin' % mode)),
+                             image('sub%d.cue' % mode))
+            _, chosen, source = self.open('sub%d.cue' % mode)
+            self.assertEqual((chosen.kind, chosen.sector_size), ('MODE%d/2448' % mode, 2448))
+            self.check_source(source, ISO['rr'])
+
     def test_cue_cooked(self):
         _, _, source = self.open('cooked.cue')
         self.assertEqual(source.layout, '2048 bytes/sector, user data at +0')

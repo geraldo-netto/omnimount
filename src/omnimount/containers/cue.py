@@ -17,12 +17,13 @@ from .gdi import HIGH_DENSITY, GdRom
 from .indexed import IndexFormat, find_data_file, frames, read_text
 from .sectors import SectorContainer, SectorTrack, user_data_offset
 
-MODE = re.compile(r'(MODE1|MODE2|CDI)/(2048|2324|2336|2352)$')
+MODE = re.compile(r'(MODE1|MODE2|CDI)/(2048|2324|2336|2352|2448)$')
 
 
 def _sector_layout(mode):
     """(bytes per sector in the file, offset of the user data) for the mode of
-    a TRACK; None for the latter when there is none, as in audio."""
+    a TRACK; None for the latter when there is none, as in audio.
+    2448 is 2352 with 96 bytes of subchannel data."""
     m = MODE.match(mode)
     if not m:
         return (2448 if mode == 'CDG' else 2352), None
