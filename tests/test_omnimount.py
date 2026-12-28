@@ -27,6 +27,7 @@ import threading
 import time
 import unittest
 import zlib
+from array import array
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1426,6 +1427,48 @@ class Chd(ContainerCase):
         container, chosen, source = self.open('chd/dvd.chd')
         self.assertEqual((chosen.kind, chosen.address), ('DVD', 0))
         self.check_source(source, ISO['plain'])
+
+    def count_unpacking(self, held):
+        """The packed hunks `held` unpacks from now on, as a list that grows."""
+        seen = []
+
+        def counted(unpack):
+            def counting(data):
+                seen.append(data)
+                return unpack(data)
+            return counting
+        held._codecs = [unpack and counted(unpack) for unpack in held._codecs]
+        return seen
+
+    def test_repeated_hunks_are_unpacked_and_kept_once(self):
+        size = 2 * BLOCK
+        a, b, zeros = b'a' * size, b'b' * size, bytes(size)
+        data = a + zeros + b + zeros * 5000 + a
+        write(image('chd/repeats.chd'), chd_bytes(data, size, BLOCK, [(b'DVD ', '')]))
+        _, _, source = self.open('chd/repeats.chd')
+        held = source.chd
+        seen = self.count_unpacking(held)
+        self.assertEqual(source.read(0, len(data)), data)
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(sorted(held._hunks), [0, 1, 2])
+        self.check_source(source, data)
+        self.assertEqual(len(seen), 3)
+
+    def test_copies_that_lead_nowhere(self):
+        size = 2 * BLOCK
+        data = b'a' * size * 5
+        write(image('chd/copies.chd'), chd_bytes(data, size, BLOCK, [(b'DVD ', '')]))
+        _, _, source = self.open('chd/copies.chd')
+        held = source.chd
+        self.assertEqual(held.hunk_map()[0][1:], bytes([chd.COPY]) * 4)
+        held.hunk_map()[1][2:5] = array('Q', [1, 5, 4])     # a copy, past the end, itself
+        for number, said in ((2, 1), (3, 3), (4, 4)):
+            with self.assertRaisesRegex(OSError, 'hunk %d of the image cannot be read: it is said '
+                                                 'to be somewhere else' % said):
+                held.hunk(number)
+        self.assertEqual(held.hunk(1), (b'a' * size, BLOCK))
+        self.assertEqual(held.hunk(5), (bytes(size), BLOCK))        # past the end: zeros
+        source.close()
 
     def test_file_is_closed_with_the_last_of_its_tracks(self):
         fmt, key = containers.identify(fixture('gdrom.chd'))

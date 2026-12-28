@@ -247,11 +247,12 @@ class Chd:
                     if name in NEEDS_ZSTD and zstd is None:
                         raise OSError(errno.EIO, 'the image is packed with Zstandard, '
                                                  'which takes Python 3.14 or later')
+                # Before the map: who finds that takes them to be there as well.
+                self._codecs = [codec(name, self.hunk_bytes) for name in self.codec_names]
                 try:
                     self._map = self._packed_map() if self.compressed else self._plain_map()
                 except (Damaged, struct.error, IndexError, OverflowError, MemoryError) as e:
                     raise OSError(errno.EIO, 'the map of the image is damaged (%s)' % e)
-                self._codecs = [codec(name, self.hunk_bytes) for name in self.codec_names]
             return self._map
 
     def _plain_map(self):
@@ -364,6 +365,12 @@ class Chd:
     def hunk(self, number):
         """(the bytes of a hunk, bytes per unit in them): the unit is smaller
         than the image's where a codec leaves the end of each out."""
+        kinds, offsets, _, _ = self._map or self.hunk_map()
+        # A copy is looked for as the hunk it repeats, so that the many of an
+        # empty area are unpacked and kept once.  Copies of copies and copies
+        # of what is past the end are left as they are: _unpack() refuses them.
+        if number < self.hunk_count and kinds[number] == COPY and offsets[number] < self.hunk_count:
+            number = offsets[number]
         with self._lock:
             found = self._hunks.get(number)
             if found is not None:
@@ -376,13 +383,11 @@ class Chd:
                 self._hunks.popitem(last=False)
         return found
 
-    def _unpack(self, number, copy=False):
-        kinds, offsets, sizes, checksums = self.hunk_map()
+    def _unpack(self, number):
+        kinds, offsets, sizes, checksums = self._map
         if number >= self.hunk_count:
             return bytes(self.hunk_bytes), self.unit_bytes
         kind, offset = kinds[number], offsets[number]
-        if kind == COPY and not copy and offset < self.hunk_count:
-            return self._unpack(offset, copy=True)
         try:
             if kind == STORED:
                 if not self.compressed and not offset:      # never written: zeros
