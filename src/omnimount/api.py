@@ -87,9 +87,10 @@ class BlockSource(ABC):
     def read(self, pos: int, size: int) -> bytes:
         """Return `size` bytes starting `pos` bytes into the track.
 
-        Fewer bytes (possibly none) are returned only where the image ends.
-        Raises OSError when the data cannot be read.  Must be safe to call
-        from several threads at once.
+        Fewer bytes (possibly none) are returned only where the image holds no
+        more: at its end, or at a gap in it (see SpanSource).  What is missing
+        is never made up, so that callers can tell.  Raises OSError when the
+        data cannot be read.  Must be safe to call from several threads at once.
         """
 
     def close(self) -> None:
@@ -182,11 +183,13 @@ class Volume(ABC):
 
     @abstractmethod
     def children(self, directory: Node) -> Sequence[Node]:
-        """The entries of `directory`, always in the same order."""
+        """The entries of `directory`, always in the same order.  Raises
+        OSError, as lookup() does, when they cannot all be read."""
 
     @abstractmethod
     def read(self, node: Node, offset: int, size: int) -> bytes:
-        """Up to `size` bytes of a file's contents; fewer only at its end."""
+        """Up to `size` bytes of a file's contents; fewer only at its end.
+        Raises OSError when the image does not hold all of them."""
 
     def node_count(self) -> int:
         """How many nodes are known so far (reported by statfs)."""

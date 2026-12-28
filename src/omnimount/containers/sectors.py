@@ -116,8 +116,9 @@ class SectorFileSource(BlockSource):
 class SpanSource(BlockSource):
     """Several sources laid end to end, each starting at a given block.
 
-    For a filesystem that spreads over more than one track.  Blocks that no
-    part covers (other tracks lie there) read as zeros.
+    For a filesystem that spreads over more than one track.  Where no part has
+    data (other tracks lie there, or a part's file is cut short) reads stop as
+    they do at the end of an image; what lies after it is read by its position.
     """
 
     def __init__(self, parts):
@@ -136,21 +137,16 @@ class SpanSource(BlockSource):
         out, end = [], pos + size
         for i, (first, source) in enumerate(self.parts):
             start = first * BLOCK
-            last = i + 1 == len(self.parts)
-            stop = end if last else min(end, self.parts[i + 1][0] * BLOCK)
+            stop = end if i + 1 == len(self.parts) else min(end, self.parts[i + 1][0] * BLOCK)
             if pos >= stop:
                 continue
             if pos < start:                     # before the first part
-                out.append(bytes(min(start, stop) - pos))
-                pos = min(start, stop)
-            if pos < stop:
-                data = source.read(pos - start, stop - pos)
-                out.append(data)
-                if len(data) < stop - pos:
-                    if last:
-                        break                   # the image ends here
-                    out.append(bytes(stop - pos - len(data)))
-                pos = stop
+                break
+            data = source.read(pos - start, stop - pos)
+            out.append(data)
+            pos += len(data)
+            if pos < stop:                      # zeros here would pass for file data
+                break
         return b''.join(out)
 
     def close(self):

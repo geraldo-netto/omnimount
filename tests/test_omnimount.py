@@ -127,9 +127,11 @@ def setUpModule():
     genisoimage('plain', 'simple', '-V', 'PLAIN')
     genisoimage('session2', 'rich', '-R', '-C', '0,12000')   # blocks numbered from 12000
     write(os.path.join(T, 'game/1st_read.bin'), os.urandom(5000))
-    write(os.path.join(T, 'game/music.raw'), bytes(60000))    # stands where audio will be
+    write(os.path.join(T, 'game/music.raw'), b'\x11' * 60000)  # stands where audio will be
     write(os.path.join(T, 'game/zdata/level1.dat'), os.urandom(30000))
-    genisoimage('game', 'game', '-C', '0,45000', '-V', 'GAME')
+    # like the audio of a real disc it takes up blocks but is not in the directory
+    genisoimage('game', 'game', '-C', '0,45000', '-V', 'GAME', '-hide', 'music.raw')
+    os.remove(os.path.join(T, 'game/music.raw'))
 
     # the same data in every container layout
     img = os.path.join(T, 'img')
@@ -642,13 +644,12 @@ class Alcohol(ContainerCase):
 @fixtures
 def build_gdrom():
     # The game's filesystem, numbered from block 45000, cut in three: the part
-    # holding music.raw becomes an audio track, as on a real disc, so the files
+    # taken up by music.raw becomes an audio track, as on a real disc, so the files
     # after it end up in a later data track than the directory.
     game = ISO['game']
-    volume = Iso9660().open(MemorySource(game), track(45000))
-    music = volume.lookup(volume.node(ROOT_INO), b'music.raw')
-    first = music.extents[0][0] - 45000
-    after = first + -(-music.size // BLOCK)
+    first, rest = divmod(game.index(b'\x11' * 60000), BLOCK)
+    after = first + -(-60000 // BLOCK)
+    assert rest == 0
     assert 16 < first < after < len(game) // BLOCK
     gd = os.path.join(T, 'img', 'gd')
     write(os.path.join(gd, 'track01.bin'), raw_sectors(ISO['plain'], 1))
@@ -661,6 +662,11 @@ def build_gdrom():
           '3 45000 4 2352 track03.bin 0\r\n4 %d 0 2352 track04.raw 0\r\n'
           '5 %d 4 2352 "track 05.bin" 0\r\n' % (45000 + first, 45000 + after))
     write(os.path.join(gd, 'stray.bin'), b'nothing to do with the disc')
+    # the same with the last sector of track 3 lost, which ends 1st_read.bin
+    write(image('gdcut/track03.bin'), raw_sectors(game[:(first - 1) * BLOCK], 1))
+    write(image('gdcut/track05.bin'), raw_sectors(game[after * BLOCK:], 1))
+    write(image('gdcut/disc.gdi'),
+          '2\n3 45000 4 2352 track03.bin 0\n5 %d 4 2352 track05.bin 0\n' % (45000 + after))
     # a dump of the ordinary CD area only
     write(image('lowdensity.gdi'), '1\n1 0 4 2048 cooked.iso 0\n')
     write(image('notes.gdi'), 'not a track list\n')
@@ -677,7 +683,13 @@ class GdRom(ContainerCase):
                           (4, False, True), (5, True, True)])
         self.assertEqual((chosen.number, chosen.address), (3, 45000))
         self.assertEqual(source.layout, '2352 bytes/sector, user data at +16, in 2 tracks')
-        self.check_source(source, ISO['game'])      # the audio between reads as zeros
+        game, (first, after) = ISO['game'], [t.address - 45000 for t in container.tracks[3:]]
+        for start, stop in ((0, first), (after, len(game) // BLOCK)):
+            self.assertEqual(source.read(start * BLOCK, (stop - start) * BLOCK),
+                             game[start * BLOCK:stop * BLOCK])
+        self.assertEqual(source.read(first * BLOCK - 5, 10), game[first * BLOCK - 5:first * BLOCK])
+        self.assertEqual(source.read(first * BLOCK, BLOCK), b'')    # the audio between
+        source.close()
 
     def test_mounts_the_game_by_default(self):
         opened = open_image(image('gd/disc.gdi'))
@@ -708,10 +720,29 @@ class GdRom(ContainerCase):
         self.assertIsNone(containers.image_of(image('notes.gdi')))
 
     def test_span_source(self):
+        a, b = os.urandom(20 * BLOCK), os.urandom(20 * BLOCK + 10)
+        self.check_source(SpanSource([(20, MemorySource(b)), (0, MemorySource(a))]), a + b)
+
+    def test_span_source_stops_where_nothing_is_stored(self):
         a, b = MemorySource(b'A' * 3 * BLOCK), MemorySource(b'B' * BLOCK + b'b' * 10)
         span = SpanSource([(10, b), (2, a)])
-        whole = bytes(2 * BLOCK) + b'A' * 3 * BLOCK + bytes(5 * BLOCK) + b'B' * BLOCK + b'b' * 10
-        self.check_source(span, whole)
+        for pos, size, expected in ((0, 5 * BLOCK, b''), (2 * BLOCK, 3 * BLOCK, a.data),
+                                    (4 * BLOCK, 20 * BLOCK, b'A' * BLOCK), (5 * BLOCK, 10, b''),
+                                    (10 * BLOCK - 1, 5, b''), (10 * BLOCK, 5 * BLOCK, b.data)):
+            self.assertEqual(span.read(pos, size), expected, (pos, size))
+
+    def test_truncated_track_is_not_filled_up_with_zeros(self):
+        opened = open_image(image('gdcut/disc.gdi'))
+        volume = opened.volume
+        root = volume.node(ROOT_INO)
+        cut = volume.lookup(root, b'1st_read.bin')
+        with self.assertRaisesRegex(OSError, 'incomplete') as caught:
+            volume.read(cut, 0, cut.size)
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        level = volume.lookup(volume.lookup(root, b'zdata'), b'level1.dat')
+        with open(os.path.join(T, 'game/zdata/level1.dat'), 'rb') as f:
+            self.assertEqual(volume.read(level, 0, level.size), f.read())
+        opened.source.close()
 
 
 # --------------------------------------------------------------------------
@@ -1118,12 +1149,16 @@ def build_chd():
 
 class Chd(ContainerCase):
 
-    def read_fixture(self, name, expected, number=None):
+    def read_fixture(self, name, expected, number=None, gap=None):
         fmt, key = containers.identify(fixture(name))
         container = fmt.open(key)
         chosen = select_track(container, number)
         source = container.open_track(chosen)
         data = source.read(0, expected[0])
+        if gap:                         # between two tracks; zeros in what `expected` is of
+            self.assertEqual(len(data), gap[0] * BLOCK)
+            data += bytes((gap[1] - gap[0]) * BLOCK)
+            data += source.read(len(data), expected[0] - len(data))
         self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), expected, name)
         self.assertEqual(source.read(expected[0] - 5, 5), data[-5:])
         return container, chosen, source
@@ -1172,7 +1207,7 @@ class Chd(ContainerCase):
                 open_image(fixture('dvd-zstd.chd'))
 
     def test_gdrom_that_chdman_made(self):
-        container, chosen, source = self.read_fixture('gdrom.chd', GAME)
+        container, chosen, source = self.read_fixture('gdrom.chd', GAME, gap=(26, 31))
         self.assertEqual([(t.number, t.is_data, t.address) for t in container.tracks],
                          [(1, True, 0), (2, False, 600), (3, True, 45000), (4, False, 45026),
                           (5, True, 45031)])
@@ -1187,6 +1222,8 @@ class Chd(ContainerCase):
                          [b'1st_read.bin', b'music.raw', b'zdata'])
         level = opened.volume.lookup(opened.volume.lookup(root, b'zdata'), b'level1.dat')
         self.assertEqual(len(opened.volume.read(level, 0, 10000)), 2500)    # in track 5
+        with self.assertRaisesRegex(OSError, 'incomplete'):                 # in no data track
+            opened.volume.read(opened.volume.lookup(root, b'music.raw'), 0, 10)
         opened.source.close()
         opened = open_image(fixture('gdrom.chd'), 1)
         self.assertEqual(opened.volume.label, 'LOW')
@@ -1345,6 +1382,15 @@ class Iso9660Volumes(unittest.TestCase):
         self.assertEqual(self.volume('session2', address=0).base, 12000)
         self.assertEqual(self.volume('session2', address=600).base, 12000)
 
+    def test_volume_is_found_across_a_gap_in_the_source(self):
+        iso = ISO['session2']
+        root = struct.unpack_from('<I', iso, 16 * BLOCK + 158)[0] - 12000
+        for behind in (18, root):       # the root directory inside the next part, or its start
+            parts = [(0, MemorySource(iso[:17 * BLOCK])),
+                     (behind, MemorySource(iso[behind * BLOCK:]))]
+            volume = Iso9660().open(SpanSource(parts), track(600))      # a wrong address
+            self.assertEqual(volume.base, 12000)
+
     def test_directory_that_fails_half_way_leaves_nothing_behind(self):
         class Flaky(MemorySource):
             broken = False
@@ -1469,6 +1515,53 @@ class Iso9660Volumes(unittest.TestCase):
         for offset, size in ((4090, 12), (4095, 2), (4096, 100), (9990, 50), (2047, 2050)):
             self.assertEqual(volume.read(node, offset, size), expected[offset:offset + size])
         self.assertEqual(describe_volume(volume), describe_dir(os.path.join(T, 'simple')))
+
+        # with the end of the first extent lost, the second must not move up
+        source = MemorySource(bytes(iso))
+        volume = Iso9660().open(source, track())
+        node = volume.lookup(volume.node(ROOT_INO), b'data.bin')
+        (lba, length), second = node.extents
+        node.extents = [(len(iso) // BLOCK - 1, length), second]
+        self.assertEqual(volume.read(node, length, 100), expected[length:length + 100])
+        with self.assertRaisesRegex(OSError, 'incomplete'):
+            volume.read(node, 0, node.size)
+
+    def test_truncated_file_is_an_error(self):
+        whole = self.volume('plain')
+        node = whole.lookup(whole.node(ROOT_INO), b'data.bin')
+        start = node.extents[0][0] * BLOCK
+        volume = Iso9660().open(MemorySource(ISO['plain'][:start + 5000]), track())
+        node = volume.lookup(volume.node(ROOT_INO), b'data.bin')
+        self.assertEqual(volume.read(node, 0, 5000), ISO['plain'][start:start + 5000])
+        self.assertEqual(volume.read(node, node.size, 10), b'')
+        for offset, size in ((0, node.size), (4999, 2), (5000, 1), (9000, 10 ** 6)):
+            with self.assertRaisesRegex(OSError, 'incomplete') as caught:
+                volume.read(node, offset, size)
+            self.assertEqual(caught.exception.errno, errno.EIO)
+
+    def test_truncated_directory_is_an_error(self):
+        volume, sub = self.directory_of([b'FILE%04d.TXT;1' % i for i in range(100)])
+        self.assertEqual(len(volume.children(sub)), 100)
+        source = MemorySource(volume.source.data[:-BLOCK])      # its last block is lost
+        volume = Iso9660().open(source, track())
+        root = volume.node(ROOT_INO)
+        sub = volume.lookup(root, b'sub')
+        for attempt in (volume.children, lambda node: volume.lookup(node, b'file0000.txt')):
+            with self.assertRaisesRegex(OSError, 'incomplete') as caught:
+                attempt(sub)
+            self.assertEqual(caught.exception.errno, errno.EIO)
+        self.assertEqual(volume.node_count(), len(volume.children(root)) + 1)
+
+    def test_truncated_root_directory_fails_only_when_listed(self):
+        iso = bytearray(ISO['plain'])
+        root = struct.unpack_from('<I', iso, 16 * BLOCK + 158)[0]
+        struct.pack_into('<I', iso, 16 * BLOCK + 166, 3 * BLOCK)
+        write(image('cutroot.iso'), bytes(iso[:(root + 1) * BLOCK]))    # one block of three
+        opened = open_image(image('cutroot.iso'))
+        self.assertEqual(opened.volume.label, 'PLAIN')
+        with self.assertRaisesRegex(OSError, 'incomplete'):
+            opened.volume.children(opened.volume.node(ROOT_INO))
+        opened.source.close()
 
     def test_volume_contract(self):
         volume = self.volume('rr')

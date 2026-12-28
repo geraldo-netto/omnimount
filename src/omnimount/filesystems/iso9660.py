@@ -131,6 +131,15 @@ class IsoVolume(Volume):
             raise OSError(errno.EIO, 'block before the start of the track')
         return self.source.read((lba - self.base) * BLOCK + offset, size)
 
+    def _extent(self, lba, size, offset=0):
+        """The same for part of a file or directory, which must all be there:
+        a truncated image must not pass for a shorter file."""
+        data = self._blocks(lba, size, offset)
+        if len(data) < size:
+            raise OSError(errno.EIO, 'the image is incomplete: it holds %d of the %d bytes '
+                                     'wanted from block %d' % (len(data), size, lba))
+        return data
+
     # -- the Volume contract ------------------------------------------------
 
     def node(self, ino):
@@ -159,7 +168,7 @@ class IsoVolume(Volume):
                 offset -= length
                 continue
             n = min(size, length - offset)
-            parts.append(self._blocks(lba, n, offset))
+            parts.append(self._extent(lba, n, offset))
             size -= n
             offset = 0
             if not size:
@@ -280,7 +289,7 @@ class IsoVolume(Volume):
                 self._parse(node, blocks)
 
     def _read_directory(self, node):
-        return [self._blocks(lba, min(length, MAX_DIR_BYTES)) for lba, length in node.extents]
+        return [self._extent(lba, min(length, MAX_DIR_BYTES)) for lba, length in node.extents]
 
     def _parse(self, node, blocks=None):
         """Take in every record of a directory, whose contents are `blocks`
@@ -439,14 +448,15 @@ class IsoVolume(Volume):
             base = guessed(True)
             if base is not None:
                 return base
-            for start in range(17, 17 + SEARCH_BLOCKS, 256):
-                data = source.read(start * BLOCK, 256 * BLOCK)
+            start, end = 17, 17 + SEARCH_BLOCKS
+            while start < end:
+                data = source.read(start * BLOCK, min(256, end - start) * BLOCK)
                 for at in range(0, len(data) - 33, BLOCK):
                     block = start + at // BLOCK
                     if block <= first and is_root(data[at:at + 34]):
                         return first - block
-                if len(data) < 256 * BLOCK:
-                    break
+                # A short read may be a gap with more behind it: feel the way across.
+                start += max(1, -(-len(data) // BLOCK))
             # Nothing names itself: settle for anything shaped like a root directory.
             return guessed(False)
         except OSError:
